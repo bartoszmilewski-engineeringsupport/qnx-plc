@@ -13,16 +13,17 @@ Entry for the QNX Global Hackathon 2026.
 |---|---|
 | Scan cycle: periodic timer pulse, SCHED_FIFO, jitter measurement | done |
 | I/O resource manager `/dev/plc/io`: exchange, forcing, safe state on controller loss | done |
-| Conveyor plant simulator | next |
+| Conveyor plant simulator on the field side | done |
+| Conveyor PLC program (start/stop, e-stop, jam detection) | next |
 | Process restart (high-availability manager) | planned |
 | Web HMI / Modbus TCP, live jitter graph | planned |
 
 ## How it fits together
 
 ```
- plc-scan  ── devctl: outputs ⇄ inputs, once per scan ──▶  plc-iomgr  ◀── field side
- (SCHED_FIFO 50,                                          /dev/plc/io     (simulator,
-  10 ms timer pulse)                                      watchdog 100 ms  later)
+ plc-scan ── outputs ⇄ inputs ──▶ plc-iomgr ◀── inputs ⇄ outputs ── plc-sim
+ PLC program                      /dev/plc/io                       conveyor plant
+ 10 ms timer pulse, prio 50       watchdog 100 ms, prio 60          10 ms step, prio 40
 ```
 
 - **plc-scan** wakes on a QNX timer pulse every scan period. Each scan it
@@ -36,6 +37,16 @@ Entry for the QNX Global Hackathon 2026.
   closes its connection and plc-iomgr drops the outputs to 0 at once. If the
   controller hangs, a watchdog timer pulse (at a priority above the scan
   cycle) drops them after 100 ms, and the controller loses its claim.
+- **plc-sim** is the conveyor: totes wait at the infeed, enter a 3 m belt
+  when the PLC releases them, pass two photo-eyes and leave at the end when
+  the downstream conveyor is ready; when it is busy they stop at the end
+  stop and accumulate. It exchanges sensor values for outputs with
+  plc-iomgr every 10 ms, and drives everything to 0 itself if plc-iomgr is
+  gone. The I/O map is in `src/common/conveyor_io.h`.
+
+  ```
+  queue=0 >|###......####.....############|> busy   speed=500mm/s motor=on release=on on_belt=5 delivered=0 PE=01
+  ```
 - From the QNX shell, the I/O is a file:
 
   ```
@@ -61,7 +72,7 @@ Tested with:
 ```sh
 source ~/qnx800/qnxsdp-env.sh
 make test      # host unit tests (native cc)
-make           # build/gcc_ntox86_64/plc-scan and plc-iomgr for QNX
+make           # build/gcc_ntox86_64/plc-scan, plc-iomgr and plc-sim for QNX
 ```
 
 ## Run on a QNX target in QEMU
@@ -86,9 +97,17 @@ scp build/gcc_ntox86_64/plc-* tools/target/* root@<qnx-ip>:/tmp/plc/
 ssh root@<qnx-ip>
 cd /tmp/plc
 ./plc-iomgr &
+./plc-sim -r 500 &
 ./plc-scan -r 1              # Ctrl-C to stop; outputs go safe
+echo "force di 0 on" > /dev/plc/io     # press start
 sh demo-io.sh                # scripted tour: forcing, slay, SIGSTOP
+sh demo-sim.sh               # scripted tour: the conveyor running, slay
 ```
+
+Until the conveyor program lands, plc-scan runs test logic in which each
+output follows the input with the same number. On the conveyor's I/O map that
+is enough to drive it: start (DI0) runs the motor (DQ0), and the motor
+feedback (DI3) opens the infeed release (DQ3).
 
 `plc-scan` options: `-p` period in µs (default 10000), `-P` SCHED_FIFO
 priority (default 50), `-n` number of scans (default 0, run until Ctrl-C),
@@ -97,6 +116,11 @@ priority (default 50), `-n` number of scans (default 0, run until Ctrl-C),
 
 `plc-iomgr` options: `-t` watchdog timeout in ms (default 100), `-P` priority
 of the watchdog pulse (default 60).
+
+`plc-sim` options: `-p` step in µs (default 10000), `-P` priority (default
+40), `-r` print the belt every N ms (default 1000), `-a` a tote arrives every
+N s (default 2), `-R`/`-B` downstream ready/busy cycle in s (default 8/3,
+`-B 0` = always ready).
 
 From a workstation that reaches the build VM over SSH,
 `tools/vm-build.sh sh 'sh demo-io.sh'` copies the tree to the VM, runs the
