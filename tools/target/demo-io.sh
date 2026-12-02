@@ -20,17 +20,17 @@ step "1. plc-iomgr running, no controller"
 ls -l /dev/plc
 show
 
-step "2. force DI0 and DI5 on, start plc-scan (test logic: DQ = DI)"
+step "2. force DI0 and DI5 on, start plc-scan with the mirror test program (DQn = DIn)"
 echo "force di 0 on" > /dev/plc/io
 echo "force di 5 on" > /dev/plc/io
-nohup plc-scan -r 1 </dev/null >scan.log 2>&1 &
+nohup plc-scan -l mirror -r 1 </dev/null >scan.log 2>&1 &
 sleep 2
 show
 echo "--- plc-scan: jitter and I/O message round trip over the last second:"
 grep "scans=" scan.log | tail -1
 
 step "3. a second controller is refused"
-plc-scan -n 10 2>&1
+plc-scan -l mirror -n 10 2>&1
 
 step "4. slay plc-scan: outputs must drop to safe"
 slay -f plc-scan
@@ -38,7 +38,7 @@ sleep 1
 show
 
 step "5. restart plc-scan, then freeze it with SIGSTOP"
-nohup plc-scan -r 1 </dev/null >scan.log 2>&1 &
+nohup plc-scan -l mirror -r 1 </dev/null >scan.log 2>&1 &
 sleep 2
 show
 slay -f -s STOP plc-scan

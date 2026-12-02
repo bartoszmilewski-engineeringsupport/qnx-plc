@@ -95,15 +95,15 @@ static void test_forces_override_field_inputs(void)
 
     CHECK(io_image_command(&img, "force di 0 off") == 0);
     CHECK(io_image_command(&img, "force di 31 on\n") == 0);
-    io_image_inputs(&img, &got);
+    io_image_inputs(&img, &got, 0);
     CHECK(got.di == 0x8000000E);
 
     CHECK(io_image_command(&img, "release di 0") == 0);
-    io_image_inputs(&img, &got);
+    io_image_inputs(&img, &got, 0);
     CHECK(got.di == 0x8000000F);
 
     CHECK(io_image_command(&img, "release all") == 0);
-    io_image_inputs(&img, &got);
+    io_image_inputs(&img, &got, 0);
     CHECK(got.di == 0x0F);
     CHECK(img.force_mask == 0);
 }
@@ -228,16 +228,44 @@ static void test_format_shows_state(void)
     io_image_t img;
     char buf[1024];
     io_image_init(&img, TIMEOUT);
-    io_image_format(&img, buf, sizeof buf);
+    io_image_format(&img, buf, sizeof buf, 0);
     CHECK(strstr(buf, "state: SAFE (no controller)") != NULL);
 
     io_image_claim(&img, CTRL, 4242, 0);
     io_image_command(&img, "force di 0 on");
-    io_image_format(&img, buf, sizeof buf);
+    io_image_format(&img, buf, sizeof buf, 0);
     CHECK(strstr(buf, "state: RUN") != NULL);
     CHECK(strstr(buf, "pid 4242") != NULL);
     CHECK(strstr(buf, "........ ........ ........ .......1") != NULL);
     CHECK(strstr(buf, "00000000 00000000 00000000 00000001") != NULL);
+}
+
+static void test_field_ok_follows_field_exchanges(void)
+{
+    io_image_t img;
+    plc_inputs_t field = inputs(0x1), got;
+    plc_outputs_t to_field;
+    char buf[1024];
+    io_image_init(&img, TIMEOUT);
+    io_image_claim(&img, CTRL, 100, 0);
+
+    io_image_inputs(&img, &got, 0);
+    CHECK(!(got.status & PLC_STATUS_FIELD_OK));       /* field never connected */
+    io_image_format(&img, buf, sizeof buf, 0);
+    CHECK(strstr(buf, "field: NOT CONNECTED") != NULL);
+
+    field.status = 0xFFFFFFFF;                        /* the field cannot fake it */
+    io_image_field_exchange(&img, &field, &to_field, 10 * MS);
+    CHECK(io_image_ctrl_exchange(&img, CTRL, &(plc_outputs_t){0}, &got, 20 * MS) == 0);
+    CHECK(got.status == PLC_STATUS_FIELD_OK);
+    io_image_format(&img, buf, sizeof buf, 20 * MS);
+    CHECK(strstr(buf, "field: OK") != NULL);
+
+    /* field silent past the timeout while the controller keeps exchanging */
+    CHECK(io_image_ctrl_exchange(&img, CTRL, &(plc_outputs_t){0}, &got, 100 * MS) == 0);
+    CHECK(io_image_ctrl_exchange(&img, CTRL, &(plc_outputs_t){0}, &got, 190 * MS) == 0);
+    CHECK(!(got.status & PLC_STATUS_FIELD_OK));
+    CHECK(got.di == 0x1);                             /* last values kept, flagged stale */
 }
 
 static void test_format_truncates_safely(void)
@@ -246,7 +274,7 @@ static void test_format_truncates_safely(void)
     char buf[16];
     io_image_init(&img, TIMEOUT);
     memset(buf, 'x', sizeof buf);
-    io_image_format(&img, buf, sizeof buf);
+    io_image_format(&img, buf, sizeof buf, 0);
     CHECK(buf[sizeof buf - 1] == '\0');
 }
 
@@ -265,6 +293,7 @@ int main(void)
     test_regular_exchanges_keep_running();
     test_new_controller_after_trip();
     test_format_shows_state();
+    test_field_ok_follows_field_exchanges();
     test_format_truncates_safely();
     return check_summary("io_image");
 }

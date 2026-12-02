@@ -40,6 +40,8 @@ typedef struct {
     int      queue;                 /* totes waiting at the infeed */
     double   next_arrival;
     uint64_t delivered;
+    int      jammed;                /* injected fault: the lead tote sticks at the outfeed eye */
+    int      motor_broken;          /* injected fault: the motor does not turn */
 } conveyor_sim_t;
 
 void sim_default_params(sim_params_t *p);
@@ -50,6 +52,10 @@ void sim_inputs(const conveyor_sim_t *s, plc_inputs_t *in);
 
 /* Advance by dt seconds with these outputs applied. */
 void sim_step(conveyor_sim_t *s, const plc_outputs_t *out, double dt);
+
+/* Fault injection for testing the PLC program. */
+void sim_set_jam(conveyor_sim_t *s, int on);
+void sim_set_motor_broken(conveyor_sim_t *s, int on);
 
 int  sim_downstream_ready(const conveyor_sim_t *s);
 int  sim_pe_blocked(const conveyor_sim_t *s, double pos);

@@ -76,9 +76,19 @@ void sim_inputs(const conveyor_sim_t *s, plc_inputs_t *in)
     in->ai[AI_DELIVERED] = (int16_t)(s->delivered % 32768);
 }
 
+void sim_set_jam(conveyor_sim_t *s, int on)
+{
+    s->jammed = on != 0;
+}
+
+void sim_set_motor_broken(conveyor_sim_t *s, int on)
+{
+    s->motor_broken = on != 0;
+}
+
 static void ramp_motor(conveyor_sim_t *s, int run, double dt)
 {
-    double target = run ? s->p.speed : 0.0;
+    double target = (run && !s->motor_broken) ? s->p.speed : 0.0;
     if (s->v < target) {
         s->v = fmin(target, s->v + s->p.accel * dt);
     } else if (s->v > target) {
@@ -98,6 +108,13 @@ static void move_totes(conveyor_sim_t *s, double dt)
             /* The end stop holds a tote that has not started across yet. */
             if (!ready && x <= s->p.belt_len) {
                 nx = fmin(nx, s->p.belt_len);
+            }
+            /* Injected jam: the lead tote sticks once it reaches the
+             * outfeed eye, and the belt slips under it. */
+            if (s->jammed && x >= s->p.pe_outfeed) {
+                nx = x;
+            } else if (s->jammed) {
+                nx = fmin(nx, s->p.pe_outfeed);
             }
         } else {
             /* Totes cannot overlap: they queue nose to tail. */
@@ -151,11 +168,12 @@ int sim_format(const conveyor_sim_t *s, const plc_outputs_t *out, char *buf, siz
 
     return snprintf(buf, len,
                     "queue=%d >|%s|> %s  speed=%dmm/s motor=%s release=%s "
-                    "on_belt=%d delivered=%llu PE=%d%d",
+                    "on_belt=%d delivered=%llu PE=%d%d%s%s",
                     s->queue, belt, sim_downstream_ready(s) ? "ready" : "busy ",
                     (int)lround(s->v * 1000.0),
                     (out->dq & PLC_BIT(DQ_MOTOR_RUN)) ? "on" : "off",
                     (out->dq & PLC_BIT(DQ_INFEED_RELEASE)) ? "on" : "off",
                     s->n, (unsigned long long)s->delivered,
-                    sim_pe_blocked(s, s->p.pe_infeed), sim_pe_blocked(s, s->p.pe_outfeed));
+                    sim_pe_blocked(s, s->p.pe_infeed), sim_pe_blocked(s, s->p.pe_outfeed),
+                    s->jammed ? " [JAM]" : "", s->motor_broken ? " [MOTOR BROKEN]" : "");
 }

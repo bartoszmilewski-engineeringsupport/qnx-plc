@@ -30,6 +30,7 @@ typedef struct {
     io_safe_reason_t safe;     /* IO_SAFE_NONE when running */
     uint64_t      timeout_ns;
     uint64_t      last_ctrl_ns;
+    uint64_t      last_field_ns;
     uint64_t      ctrl_exchanges;
     uint64_t      field_exchanges;
     uint64_t      safe_trips;  /* times the outputs dropped to safe */
@@ -56,8 +57,12 @@ int  io_image_ctrl_exchange(io_image_t *img, uint64_t id, const plc_outputs_t *o
 void io_image_field_exchange(io_image_t *img, const plc_inputs_t *in,
                              plc_outputs_t *out, uint64_t now_ns);
 
-/* Inputs as the controller sees them: field values with forces applied. */
-void io_image_inputs(const io_image_t *img, plc_inputs_t *in);
+/* Field side exchanged within the watchdog time? */
+int  io_image_field_ok(const io_image_t *img, uint64_t now_ns);
+
+/* Inputs as the controller sees them: field values with forces applied,
+ * and PLC_STATUS_FIELD_OK in status while the field side is alive. */
+void io_image_inputs(const io_image_t *img, plc_inputs_t *in, uint64_t now_ns);
 
 /* Outputs as the field sees them: controller values, or zero when safe. */
 void io_image_outputs(const io_image_t *img, plc_outputs_t *out);
@@ -67,7 +72,7 @@ void io_image_outputs(const io_image_t *img, plc_outputs_t *out);
 int  io_image_command(io_image_t *img, const char *line);
 
 /* Multi-line text view for read(); returns snprintf's result. */
-int  io_image_format(const io_image_t *img, char *buf, size_t len);
+int  io_image_format(const io_image_t *img, char *buf, size_t len, uint64_t now_ns);
 
 const char *io_safe_reason_name(io_safe_reason_t r);
 

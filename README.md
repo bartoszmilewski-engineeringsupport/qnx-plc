@@ -14,8 +14,8 @@ Entry for the QNX Global Hackathon 2026.
 | Scan cycle: periodic timer pulse, SCHED_FIFO, jitter measurement | done |
 | I/O resource manager `/dev/plc/io`: exchange, forcing, safe state on controller loss | done |
 | Conveyor plant simulator on the field side | done |
-| Conveyor PLC program (start/stop, e-stop, jam detection) | next |
-| Process restart (high-availability manager) | planned |
+| Conveyor PLC program: start/stop, e-stop, jam and motor faults, I/O-alive check | done |
+| Process restart (high-availability manager) | next |
 | Web HMI / Modbus TCP, live jitter graph | planned |
 
 ## How it fits together
@@ -29,7 +29,17 @@ Entry for the QNX Global Hackathon 2026.
 - **plc-scan** wakes on a QNX timer pulse every scan period. Each scan it
   sends one message to `/dev/plc/io` carrying the outputs of the last scan,
   and the reply carries fresh inputs, like a cyclic fieldbus exchange. Then
-  it runs the PLC program.
+  it runs the PLC program (`src/common/conveyor_prog.c`):
+  - start (rising edge) runs the line, stop or e-stop stops it;
+  - the belt pauses while a tote waits at the outfeed eye for a busy
+    downstream conveyor, and totes are released from the infeed only while
+    the belt moves and the infeed eye is clear;
+  - faults latch and stop the line: e-stop, no motor feedback within 1 s, a
+    jam (an eye blocked for 8 s of belt running), and field I/O lost. A start
+    press acknowledges, the next one starts;
+  - the line never starts on its own: not at power-up, not after the PLC
+    process is restarted, not when the I/O comes back with start held;
+  - until plc-iomgr reports the field side alive, the inputs are ignored.
 - **plc-iomgr** is a QNX resource manager. It owns the process image and
   keeps the outputs at 0 (the safe state) until a controller claims the I/O.
   Only one controller may hold the claim.
@@ -47,11 +57,15 @@ Entry for the QNX Global Hackathon 2026.
   ```
   queue=0 >|###......####.....############|> busy   speed=500mm/s motor=on release=on on_belt=5 delivered=0 PE=01
   ```
+
+  Faults can be injected for testing: `slay -s USR1 plc-sim` toggles a
+  tote stuck at the outfeed eye, `slay -s USR2 plc-sim` a broken motor.
 - From the QNX shell, the I/O is a file:
 
   ```
   # cat /dev/plc/io
   state: RUN  controller: pid 4104215
+  field: OK
   safe trips: 0  watchdog: 100 ms
              bit 31                        bit 0
   DI         00000000 00000000 00000000 00100001
@@ -104,15 +118,15 @@ sh demo-io.sh                # scripted tour: forcing, slay, SIGSTOP
 sh demo-sim.sh               # scripted tour: the conveyor running, slay
 ```
 
-Until the conveyor program lands, plc-scan runs test logic in which each
-output follows the input with the same number. On the conveyor's I/O map that
-is enough to drive it: start (DI0) runs the motor (DQ0), and the motor
-feedback (DI3) opens the infeed release (DQ3).
-
 `plc-scan` options: `-p` period in µs (default 10000), `-P` SCHED_FIFO
 priority (default 50), `-n` number of scans (default 0, run until Ctrl-C),
 `-r` report interval in seconds (default 1), `-i` I/O device (default
-`/dev/plc/io`, or `none` to run without I/O).
+`/dev/plc/io`, or `none` to run without I/O), `-l` logic: `conveyor`
+(default) or `mirror` (each output follows the input with the same number,
+for testing the I/O path).
+
+The inputs the program sees are at most one watchdog timeout old (100 ms by
+default): `field: OK` means the field side exchanged within that time.
 
 `plc-iomgr` options: `-t` watchdog timeout in ms (default 100), `-P` priority
 of the watchdog pulse (default 60).

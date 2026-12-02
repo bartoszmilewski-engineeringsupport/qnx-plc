@@ -12,7 +12,7 @@
  * stalls, plc-iomgr drops the outputs to the safe state.
  *
  * Usage: plc-scan [-p period_us] [-P priority] [-n scans] [-r report_s]
- *                 [-i io_path|none]
+ *                 [-i io_path|none] [-l conveyor|mirror]
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -28,6 +28,7 @@
 #include <sys/siginfo.h>
 
 #include "jitter.h"
+#include "conveyor_prog.h"
 #include "plc_io.h"
 
 #define PULSE_CODE_SCAN (_PULSE_CODE_MINAVAIL + 1)
@@ -38,6 +39,7 @@ struct options {
     unsigned long scans;      /* 0 = run until SIGINT/SIGTERM */
     unsigned long report_s;
     const char *io_path;      /* "none" = run without I/O */
+    const char *logic;        /* "conveyor" or "mirror" */
 };
 
 static volatile sig_atomic_t g_stop;
@@ -59,12 +61,13 @@ static void usage(const char *prog)
 {
     fprintf(stderr,
             "usage: %s [-p period_us] [-P priority] [-n scans] [-r report_s]"
-            " [-i io_path|none]\n"
+            " [-i io_path|none] [-l conveyor|mirror]\n"
             "  -p  scan period in microseconds (default 10000)\n"
             "  -P  SCHED_FIFO priority of the scan thread (default 50)\n"
             "  -n  stop after this many scans (default 0 = run until Ctrl-C)\n"
             "  -r  print jitter every N seconds (default 1)\n"
-            "  -i  I/O device (default " PLC_IO_PATH ", or none)\n",
+            "  -i  I/O device (default " PLC_IO_PATH ", or none)\n"
+            "  -l  PLC program: conveyor (default) or mirror (DQn = DIn)\n",
             prog);
 }
 
@@ -75,32 +78,54 @@ static int parse_options(int argc, char **argv, struct options *o)
     o->scans = 0;
     o->report_s = 1;
     o->io_path = PLC_IO_PATH;
+    o->logic = "conveyor";
 
     int c;
-    while ((c = getopt(argc, argv, "p:P:n:r:i:h")) != -1) {
+    while ((c = getopt(argc, argv, "p:P:n:r:i:l:h")) != -1) {
         switch (c) {
         case 'p': o->period_us = strtoul(optarg, NULL, 10); break;
         case 'P': o->priority = atoi(optarg); break;
         case 'n': o->scans = strtoul(optarg, NULL, 10); break;
         case 'r': o->report_s = strtoul(optarg, NULL, 10); break;
         case 'i': o->io_path = optarg; break;
+        case 'l': o->logic = optarg; break;
         default:  usage(argv[0]); return -1;
         }
     }
     if (o->period_us < 100 || o->period_us > 1000000 || o->report_s == 0 ||
-        o->priority < 1 || o->priority > 254) {
-        fprintf(stderr, "period must be 100..1000000 us, priority 1..254, report >= 1 s\n");
+        o->priority < 1 || o->priority > 254 ||
+        (strcmp(o->logic, "conveyor") != 0 && strcmp(o->logic, "mirror") != 0)) {
+        fprintf(stderr, "period must be 100..1000000 us, priority 1..254, report >= 1 s, "
+                        "logic conveyor or mirror\n");
         return -1;
     }
     return 0;
 }
 
 /* The PLC program, run once per scan on the input image, producing the
- * output image. Test logic for now: each output follows its input. The
- * conveyor program replaces it. */
-static void scan_once(const plc_inputs_t *in, plc_outputs_t *out)
+ * output image: the conveyor program, or with -l mirror a test program in
+ * which each output follows the input with the same number. */
+static conv_prog_t g_conv;
+static int g_mirror;
+
+static void scan_once(const plc_inputs_t *in, plc_outputs_t *out, uint32_t dt_ms)
 {
-    out->dq = in->di;
+    if (g_mirror) {
+        memset(out, 0, sizeof *out);
+        out->dq = in->di;
+        return;
+    }
+    conv_state_t was_state = g_conv.state;
+    conv_fault_t was_fault = g_conv.fault;
+    conv_scan(&g_conv, in, out, dt_ms);
+    if (g_conv.state != was_state || g_conv.fault != was_fault) {
+        if (g_conv.state == CONV_FAULT) {
+            printf("plc-scan: FAULT: %s\n", conv_fault_name(g_conv.fault));
+        } else {
+            printf("plc-scan: %s\n", conv_state_name(g_conv.state));
+        }
+        fflush(stdout);
+    }
 }
 
 /* Open the I/O device and become its controller; -1 on failure. */
@@ -146,6 +171,10 @@ int main(int argc, char **argv)
     if (parse_options(argc, argv, &opt) != 0) {
         return EXIT_FAILURE;
     }
+    g_mirror = strcmp(opt.logic, "mirror") == 0;
+    conv_params_t conv_params;
+    conv_default_params(&conv_params);
+    conv_init(&g_conv, &conv_params);
 
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
@@ -197,8 +226,9 @@ int main(int argc, char **argv)
     jitter_init(&window, (uint64_t)opt.period_us * 1000);
     jitter_init(&total, (uint64_t)opt.period_us * 1000);
 
-    printf("plc-scan: period %lu us, priority %d, I/O %s, %s\n", opt.period_us, opt.priority,
-           io_fd == -1 ? "none" : opt.io_path, opt.scans ? "fixed scan count" : "Ctrl-C to stop");
+    printf("plc-scan: period %lu us, priority %d, I/O %s, program %s, %s\n", opt.period_us,
+           opt.priority, io_fd == -1 ? "none" : opt.io_path, opt.logic,
+           opt.scans ? "fixed scan count" : "Ctrl-C to stop");
     fflush(stdout);
 
     if (timer_settime(timer, 0, &its, NULL) == -1) {
@@ -213,6 +243,7 @@ int main(int argc, char **argv)
     plc_outputs_t outputs;
     uint64_t io_max_ns = 0, io_sum_ns = 0, io_count = 0;
     int exit_code = EXIT_SUCCESS;
+    unsigned long us_carry = 0;
 
     memset(&outputs, 0, sizeof outputs);
 
@@ -259,7 +290,12 @@ int main(int argc, char **argv)
                 io_max_ns = io_ns;
             }
         }
-        scan_once(&xchg.in, &outputs);
+        /* The program counts time in ms; carry sub-ms periods over. Lost
+         * scan slots still passed in the plant, so the program's timers
+         * (motor feedback, jam) advance by them too. */
+        us_carry += (unsigned long)opt.period_us * (1ul + (missed > 0 ? (unsigned long)missed : 0ul));
+        scan_once(&xchg.in, &outputs, (uint32_t)(us_carry / 1000));
+        us_carry %= 1000;
         scan_no++;
 
         if (t >= next_report) {

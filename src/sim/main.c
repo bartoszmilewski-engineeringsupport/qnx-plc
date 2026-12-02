@@ -6,6 +6,10 @@
  * itself (the field side's half of the safe state) and reconnects once a
  * second.
  *
+ * Faults to test the PLC program: SIGUSR1 toggles a jam (the lead tote
+ * sticks at the outfeed eye), SIGUSR2 toggles a broken motor:
+ *   slay -s USR1 plc-sim
+ *
  * Usage: plc-sim [-p period_us] [-P priority] [-r report_ms] [-i io_path]
  *                [-a arrival_s] [-R ready_s] [-B busy_s]
  */
@@ -27,11 +31,18 @@
 #define RETRY_NS 1000000000ULL
 
 static volatile sig_atomic_t g_stop;
+static volatile sig_atomic_t g_toggle_jam;
+static volatile sig_atomic_t g_toggle_motor;
 
 static void on_signal(int sig)
 {
-    (void)sig;
-    g_stop = 1;
+    if (sig == SIGUSR1) {
+        g_toggle_jam = 1;
+    } else if (sig == SIGUSR2) {
+        g_toggle_motor = 1;
+    } else {
+        g_stop = 1;
+    }
 }
 
 static uint64_t now_ns(void)
@@ -91,6 +102,8 @@ int main(int argc, char **argv)
     sa.sa_handler = on_signal;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGUSR1, &sa, NULL);
+    sigaction(SIGUSR2, &sa, NULL);
 
     int chid = ChannelCreate(_NTO_CHF_PRIVATE);
     int coid = chid == -1 ? -1 : ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
@@ -139,6 +152,19 @@ int main(int argc, char **argv)
         }
         uint64_t now = now_ns();
 
+        if (g_toggle_jam) {
+            g_toggle_jam = 0;
+            sim_set_jam(&sim, !sim.jammed);
+            printf("plc-sim: jam %s\n", sim.jammed ? "ON (lead tote sticks at the outfeed eye)" : "cleared");
+            fflush(stdout);
+        }
+        if (g_toggle_motor) {
+            g_toggle_motor = 0;
+            sim_set_motor_broken(&sim, !sim.motor_broken);
+            printf("plc-sim: motor %s\n", sim.motor_broken ? "BROKEN" : "repaired");
+            fflush(stdout);
+        }
+
         if (fd == -1 && now >= next_retry) {
             fd = open(io_path, O_RDWR);
             if (fd == -1) {
@@ -153,7 +179,13 @@ int main(int argc, char **argv)
             plc_xchg_t x;
             memset(&x, 0, sizeof x);
             sim_inputs(&sim, &x.in);
-            int rc = devctl(fd, PLC_DCMD_FIELD_EXCHANGE, &x, sizeof x, NULL);
+            plc_inputs_t sensors = x.in;
+            int rc;
+            /* A fault-injection signal must not look like a lost manager. */
+            do {
+                x.in = sensors;
+                rc = devctl(fd, PLC_DCMD_FIELD_EXCHANGE, &x, sizeof x, NULL);
+            } while (rc == EINTR && !g_stop);
             if (rc == EOK) {
                 out = x.out;
             } else {

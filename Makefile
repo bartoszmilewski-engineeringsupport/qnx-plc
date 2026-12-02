@@ -13,12 +13,12 @@ HBUILD := build/host
 
 HEADERS := $(wildcard src/common/*.h)
 PROGS   := plc-scan plc-iomgr plc-sim
-TESTS   := test_jitter test_io_image test_conveyor_sim
+TESTS   := test_jitter test_io_image test_conveyor_sim test_conveyor_prog
 
 all: $(addprefix $(QBUILD)/,$(PROGS))
 
-$(QBUILD)/plc-scan: src/scan/main.c src/common/jitter.c $(HEADERS) | $(QBUILD)
-	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/scan/main.c src/common/jitter.c -lm
+$(QBUILD)/plc-scan: src/scan/main.c src/common/jitter.c src/common/conveyor_prog.c $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/scan/main.c src/common/jitter.c src/common/conveyor_prog.c -lm
 
 $(QBUILD)/plc-iomgr: src/iomgr/main.c src/common/io_image.c $(HEADERS) | $(QBUILD)
 	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/iomgr/main.c src/common/io_image.c
@@ -37,6 +37,9 @@ $(HBUILD)/test_io_image: tests/test_io_image.c src/common/io_image.c $(HEADERS) 
 
 $(HBUILD)/test_conveyor_sim: tests/test_conveyor_sim.c src/common/conveyor_sim.c $(HEADERS) tests/check.h | $(HBUILD)
 	$(HOSTCC) $(CFLAGS) -o $@ tests/test_conveyor_sim.c src/common/conveyor_sim.c -lm
+
+$(HBUILD)/test_conveyor_prog: tests/test_conveyor_prog.c src/common/conveyor_prog.c src/common/conveyor_sim.c $(HEADERS) tests/check.h | $(HBUILD)
+	$(HOSTCC) $(CFLAGS) -o $@ tests/test_conveyor_prog.c src/common/conveyor_prog.c src/common/conveyor_sim.c -lm
 
 $(QBUILD) $(HBUILD):
 	mkdir -p $@

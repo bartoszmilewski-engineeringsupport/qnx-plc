@@ -69,10 +69,11 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)
     }
 
     char text[1024];
-    if (io_image_check(&g_img, now_ns())) {
+    uint64_t now = now_ns();
+    if (io_image_check(&g_img, now)) {
         log_state("watchdog: controller silent");
     }
-    int len = io_image_format(&g_img, text, sizeof text);
+    int len = io_image_format(&g_img, text, sizeof text, now);
     if (len < 0) {
         return EIO;
     }

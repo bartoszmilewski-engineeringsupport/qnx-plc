@@ -10,8 +10,12 @@
 #define PLC_NUM_AI 8
 #define PLC_NUM_AQ 8
 
+/* plc_inputs_t.status, set by plc-iomgr (the field side leaves it 0) */
+#define PLC_STATUS_FIELD_OK 0x1u   /* the field side exchanged within the watchdog time */
+
 typedef struct {
     uint32_t di;
+    uint32_t status;
     int16_t  ai[PLC_NUM_AI];
 } plc_inputs_t;
 

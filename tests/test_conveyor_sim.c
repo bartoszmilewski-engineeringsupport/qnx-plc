@@ -190,6 +190,36 @@ static void test_safe_outputs_stop_everything(void)
     CHECK(s.queue == 2);
 }
 
+static void test_jam_holds_lead_tote_at_outfeed_eye(void)
+{
+    conveyor_sim_t s;
+    quiet_plant(&s);
+    s.n = 2;
+    s.tote[0] = 2.0;
+    s.tote[1] = 1.0;
+    sim_set_jam(&s, 1);
+    run(&s, PLC_BIT(DQ_MOTOR_RUN), 10.0);
+    CHECK(s.delivered == 0);
+    CHECK(sim_pe_blocked(&s, s.p.pe_outfeed));     /* stuck on the eye */
+    CHECK(s.tote[0] < s.p.belt_len);
+    CHECK(fabs(s.tote[1] - (s.tote[0] - s.p.tote_len)) < 1e-9);  /* pushed up behind */
+    sim_set_jam(&s, 0);
+    run(&s, PLC_BIT(DQ_MOTOR_RUN), 5.0);
+    CHECK(s.delivered == 2);
+}
+
+static void test_broken_motor_does_not_turn(void)
+{
+    conveyor_sim_t s;
+    plc_inputs_t in;
+    quiet_plant(&s);
+    sim_set_motor_broken(&s, 1);
+    run(&s, PLC_BIT(DQ_MOTOR_RUN), 1.0);
+    CHECK(s.v == 0.0);
+    sim_inputs(&s, &in);
+    CHECK(!(in.di & PLC_BIT(DI_MOTOR_FB)));
+}
+
 static void test_format_draws_the_belt(void)
 {
     conveyor_sim_t s;
@@ -216,6 +246,8 @@ int main(void)
     test_busy_downstream_stops_and_accumulates();
     test_downstream_cycles();
     test_safe_outputs_stop_everything();
+    test_jam_holds_lead_tote_at_outfeed_eye();
+    test_broken_motor_does_not_turn();
     test_format_draws_the_belt();
     return check_summary("conveyor_sim");
 }

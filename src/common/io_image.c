@@ -68,10 +68,17 @@ int io_image_check(io_image_t *img, uint64_t now_ns)
     return 0;
 }
 
-void io_image_inputs(const io_image_t *img, plc_inputs_t *in)
+int io_image_field_ok(const io_image_t *img, uint64_t now_ns)
+{
+    return img->field_exchanges > 0 &&
+           (now_ns <= img->last_field_ns || now_ns - img->last_field_ns <= img->timeout_ns);
+}
+
+void io_image_inputs(const io_image_t *img, plc_inputs_t *in, uint64_t now_ns)
 {
     *in = img->field_in;
     in->di = (in->di & ~img->force_mask) | (img->force_val & img->force_mask);
+    in->status = io_image_field_ok(img, now_ns) ? PLC_STATUS_FIELD_OK : 0;
 }
 
 void io_image_outputs(const io_image_t *img, plc_outputs_t *out)
@@ -93,7 +100,7 @@ int io_image_ctrl_exchange(io_image_t *img, uint64_t id, const plc_outputs_t *ou
     img->ctrl_out = *out;
     img->last_ctrl_ns = now_ns;
     img->ctrl_exchanges++;
-    io_image_inputs(img, in);
+    io_image_inputs(img, in, now_ns);
     return 0;
 }
 
@@ -102,7 +109,9 @@ void io_image_field_exchange(io_image_t *img, const plc_inputs_t *in,
 {
     io_image_check(img, now_ns);
     img->field_in = *in;
+    img->field_in.status = 0;      /* status is ours to set, not the field's */
     img->field_exchanges++;
+    img->last_field_ns = now_ns;
     io_image_outputs(img, out);
 }
 
@@ -195,13 +204,13 @@ static void bits(char *dst, uint32_t v, const uint32_t *mask)
     dst[p] = '\0';
 }
 
-int io_image_format(const io_image_t *img, char *buf, size_t len)
+int io_image_format(const io_image_t *img, char *buf, size_t len, uint64_t now_ns)
 {
     plc_inputs_t in;
     plc_outputs_t out;
     char di[40], forced[40], dq[40];
 
-    io_image_inputs(img, &in);
+    io_image_inputs(img, &in, now_ns);
     io_image_outputs(img, &out);
     bits(di, in.di, NULL);
     bits(forced, img->force_val, &img->force_mask);
@@ -216,6 +225,7 @@ int io_image_format(const io_image_t *img, char *buf, size_t len)
 
     return snprintf(buf, len,
                     "state: %s\n"
+                    "field: %s\n"
                     "safe trips: %llu  watchdog: %llu ms\n"
                     "           bit 31                        bit 0\n"
                     "DI         %s\n"
@@ -225,6 +235,7 @@ int io_image_format(const io_image_t *img, char *buf, size_t len)
                     "AQ         %d %d %d %d %d %d %d %d\n"
                     "exchanges: controller %llu  field %llu\n",
                     state,
+                    (in.status & PLC_STATUS_FIELD_OK) ? "OK" : "NOT CONNECTED",
                     (unsigned long long)img->safe_trips,
                     (unsigned long long)(img->timeout_ns / 1000000ULL),
                     di, forced, dq,
