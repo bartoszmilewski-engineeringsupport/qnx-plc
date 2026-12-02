@@ -25,6 +25,7 @@ typedef struct {
     plc_outputs_t ctrl_out;    /* outputs as last written by the controller */
     uint32_t      force_mask;  /* DI bits overridden by a force */
     uint32_t      force_val;
+    uint64_t      force_until[PLC_NUM_DI];  /* a timed force ends then; 0 = until released */
     uint64_t      controller;  /* id of the claiming connection, 0 = none */
     int           controller_pid;
     int           silent_pid;  /* controller tripped by the watchdog, until the next claim */
@@ -45,8 +46,8 @@ int  io_image_claim(io_image_t *img, uint64_t id, int pid, uint64_t now_ns);
 /* The connection id is closing; if it is the controller, go safe. */
 void io_image_release(io_image_t *img, uint64_t id);
 
-/* Watchdog: go safe if the controller has been silent too long.
- * Returns 1 when this call tripped it. */
+/* Watchdog: go safe if the controller has been silent too long, and end
+ * timed forces that are due. Returns 1 when this call tripped the watchdog. */
 int  io_image_check(io_image_t *img, uint64_t now_ns);
 
 /* Controller: store outputs, get inputs (forces applied). EPERM if id is
@@ -68,12 +69,17 @@ void io_image_inputs(const io_image_t *img, plc_inputs_t *in, uint64_t now_ns);
 /* Outputs as the field sees them: controller values, or zero when safe. */
 void io_image_outputs(const io_image_t *img, plc_outputs_t *out);
 
-/* One text command: "force di <bit> on|off", "release di <bit>",
- * "release all". Blank lines and "#" comments are ignored. EINVAL if bad. */
-int  io_image_command(io_image_t *img, const char *line);
+/* One text command: "force di <bit> on|off [for <ms>]", "release di <bit>",
+ * "release all". A force "for" ms ends by itself (at the next
+ * io_image_check after that). Blank lines and "#" comments are ignored.
+ * EINVAL if bad. */
+int  io_image_command(io_image_t *img, const char *line, uint64_t now_ns);
 
 /* State for a supervisor. */
 void io_image_status(const io_image_t *img, plc_io_status_t *st, uint64_t now_ns);
+
+/* Everything at once, for an HMI. */
+void io_image_snapshot(const io_image_t *img, plc_io_snapshot_t *snap, uint64_t now_ns);
 
 /* Multi-line text view for read(); returns snprintf's result. */
 int  io_image_format(const io_image_t *img, char *buf, size_t len, uint64_t now_ns);

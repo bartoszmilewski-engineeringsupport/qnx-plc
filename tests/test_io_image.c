@@ -93,16 +93,16 @@ static void test_forces_override_field_inputs(void)
     io_image_init(&img, TIMEOUT);
     io_image_field_exchange(&img, &field, &(plc_outputs_t){0}, 0);
 
-    CHECK(io_image_command(&img, "force di 0 off") == 0);
-    CHECK(io_image_command(&img, "force di 31 on\n") == 0);
+    CHECK(io_image_command(&img, "force di 0 off", 0) == 0);
+    CHECK(io_image_command(&img, "force di 31 on\n", 0) == 0);
     io_image_inputs(&img, &got, 0);
     CHECK(got.di == 0x8000000E);
 
-    CHECK(io_image_command(&img, "release di 0") == 0);
+    CHECK(io_image_command(&img, "release di 0", 0) == 0);
     io_image_inputs(&img, &got, 0);
     CHECK(got.di == 0x8000000F);
 
-    CHECK(io_image_command(&img, "release all") == 0);
+    CHECK(io_image_command(&img, "release all", 0) == 0);
     io_image_inputs(&img, &got, 0);
     CHECK(got.di == 0x0F);
     CHECK(img.force_mask == 0);
@@ -112,16 +112,16 @@ static void test_bad_commands_are_rejected(void)
 {
     io_image_t img;
     io_image_init(&img, TIMEOUT);
-    CHECK(io_image_command(&img, "force di 32 on") == EINVAL);
-    CHECK(io_image_command(&img, "force di -1 on") == EINVAL);
-    CHECK(io_image_command(&img, "force di 3 maybe") == EINVAL);
-    CHECK(io_image_command(&img, "force dq 3 on") == EINVAL);
-    CHECK(io_image_command(&img, "force di 3 on extra") == EINVAL);
-    CHECK(io_image_command(&img, "force di 3x on") == EINVAL);
-    CHECK(io_image_command(&img, "explode") == EINVAL);
-    CHECK(io_image_command(&img, "") == 0);
-    CHECK(io_image_command(&img, "   # comment") == 0);
-    CHECK(io_image_command(&img, "force di 1 1") == 0);
+    CHECK(io_image_command(&img, "force di 32 on", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di -1 on", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 3 maybe", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force dq 3 on", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 3 on extra", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 3x on", 0) == EINVAL);
+    CHECK(io_image_command(&img, "explode", 0) == EINVAL);
+    CHECK(io_image_command(&img, "", 0) == 0);
+    CHECK(io_image_command(&img, "   # comment", 0) == 0);
+    CHECK(io_image_command(&img, "force di 1 1", 0) == 0);
     CHECK(img.force_mask == 0x2 && img.force_val == 0x2);
 }
 
@@ -232,7 +232,7 @@ static void test_format_shows_state(void)
     CHECK(strstr(buf, "state: SAFE (no controller)") != NULL);
 
     io_image_claim(&img, CTRL, 4242, 0);
-    io_image_command(&img, "force di 0 on");
+    io_image_command(&img, "force di 0 on", 0);
     io_image_format(&img, buf, sizeof buf, 0);
     CHECK(strstr(buf, "state: RUN") != NULL);
     CHECK(strstr(buf, "pid 4242") != NULL);
@@ -316,6 +316,64 @@ static void test_status_names_the_silent_controller(void)
     CHECK(st.silent_pid == 0);
 }
 
+static void test_snapshot_shows_what_both_sides_see(void)
+{
+    io_image_t img;
+    plc_io_snapshot_t snap;
+    plc_inputs_t in = inputs(0x5);
+    plc_outputs_t out = outputs(0);
+    plc_outputs_t ctrl = outputs(0x9);
+    plc_inputs_t ctrl_in;
+    io_image_init(&img, TIMEOUT);
+    io_image_claim(&img, CTRL, 42, 0);
+    io_image_field_exchange(&img, &in, &out, 1 * MS);
+    CHECK(io_image_command(&img, "force di 1 on", 0) == 0);
+    io_image_ctrl_exchange(&img, CTRL, &ctrl, &ctrl_in, 2 * MS);
+
+    io_image_snapshot(&img, &snap, 3 * MS);
+    CHECK(snap.st.controller_pid == 42);
+    CHECK(snap.in.di == 0x7);                 /* field 0x5 plus forced bit 1 */
+    CHECK(snap.in.status == PLC_STATUS_FIELD_OK);
+    CHECK(snap.out.dq == 0x9);
+    CHECK(snap.ctrl_out.dq == 0x9);
+    CHECK(snap.force_mask == 0x2 && snap.force_val == 0x2);
+
+    /* Safe: the field sees 0. */
+    io_image_release(&img, CTRL);
+    io_image_snapshot(&img, &snap, 4 * MS);
+    CHECK(snap.st.safe == IO_SAFE_CLOSED);
+    CHECK(snap.out.dq == 0);
+}
+
+static void test_timed_force_ends_by_itself(void)
+{
+    io_image_t img;
+    plc_inputs_t in;
+    io_image_init(&img, TIMEOUT);
+    CHECK(io_image_command(&img, "force di 0 on for 500", 1000 * MS) == 0);
+    io_image_inputs(&img, &in, 1000 * MS);
+    CHECK(in.di & 1u);
+    io_image_check(&img, 1499 * MS);
+    io_image_inputs(&img, &in, 1499 * MS);
+    CHECK(in.di & 1u);
+    io_image_check(&img, 1500 * MS);
+    io_image_inputs(&img, &in, 1500 * MS);
+    CHECK((in.di & 1u) == 0);
+    CHECK(img.force_mask == 0);
+
+    /* A plain force stays; a later plain force cancels the timer. */
+    CHECK(io_image_command(&img, "force di 1 off for 100", 0) == 0);
+    CHECK(io_image_command(&img, "force di 1 off", 0) == 0);
+    io_image_check(&img, 1000 * MS);
+    CHECK(img.force_mask == 0x2);
+
+    CHECK(io_image_command(&img, "force di 0 on for 0", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 0 on for 60001", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 0 on for 5x", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 0 on in 5", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 0 on for", 0) == EINVAL);
+}
+
 int main(void)
 {
     test_starts_safe_without_controller();
@@ -334,5 +392,7 @@ int main(void)
     test_field_ok_follows_field_exchanges();
     test_format_truncates_safely();
     test_status_names_the_silent_controller();
+    test_snapshot_shows_what_both_sides_see();
+    test_timed_force_ends_by_itself();
     return check_summary("io_image");
 }

@@ -16,7 +16,10 @@ Entry for the QNX Global Hackathon 2026.
 | Conveyor plant simulator on the field side | done |
 | Conveyor PLC program: start/stop, e-stop, jam and motor faults, I/O-alive check | done |
 | Process restart: plc-super restarts crashed or hung processes, gives up on a crash loop | done |
-| Web HMI / Modbus TCP, live jitter graph | next |
+| Web HMI: live belt, pushbuttons, fault injection, scan jitter graph | done |
+| Modbus TCP for an outside SCADA | next |
+
+![The web HMI during an injected jam](docs/hmi-jam.jpg)
 
 ## How it fits together
 
@@ -88,6 +91,29 @@ Entry for the QNX Global Hackathon 2026.
 
   Faults can be injected for testing: `slay -s USR1 plc-sim` toggles a
   tote stuck at the outfeed eye, `slay -s USR2 plc-sim` a broken motor.
+- **plc-hmi** is the web HMI (port 8080): the belt with its totes, eyes,
+  lamps and motor, the PLC state and fault, every input and output (forced
+  ones marked), START / STOP / E-STOP, buttons that inject a jam or a broken
+  motor, and a live graph of every scan interval of the last 20 s:
+  - I/O and PLC state come from plc-iomgr (`devctl PLC_DCMD_SNAPSHOT`); the
+    PLC program reports its state and fault in two analog outputs;
+  - plc-scan writes each interval's deviation into a ring in shared memory,
+    and plc-sim a picture of the plant (where the totes are; a real plant
+    would have a camera). Writers never wait for readers and make no system
+    call to publish; readers copy under a sequence lock. The PLC never reads
+    any of it: its inputs come only through `/dev/plc/io`;
+  - the pushbuttons force the field inputs in plc-iomgr. START and STOP are
+    timed forces (`force di 0 on for 500`): plc-iomgr ends them itself, so a
+    button cannot stay pressed if the HMI dies. E-STOP is latched until
+    released. A real e-stop is hard-wired, not an HMI button; this one is
+    for the demo;
+  - a command must be a POST with the header `X-HMI: 1`. A page on another
+    site can make a browser send a plain POST, but not one with a custom
+    header. The `Host` header must be an IP address or `localhost`, so a
+    site cannot reach the HMI through a name it controls (DNS rebinding);
+  - one request at a time, at a normal priority, and at most 1 s each: the
+    PLC never waits for the HMI. There is no login, so keep it on a trusted
+    network.
 - From the QNX shell, the I/O is a file:
 
   ```
@@ -101,6 +127,7 @@ Entry for the QNX Global Hackathon 2026.
   DQ         00000000 00000000 00000000 00100001
   ...
   # echo "force di 0 on" > /dev/plc/io     # also: release di 0, release all
+  # echo "force di 0 on for 500" > /dev/plc/io   # ends by itself (1..60000 ms)
   ```
 
 ## Build
@@ -114,7 +141,7 @@ Tested with:
 ```sh
 source ~/qnx800/qnxsdp-env.sh
 make test      # host unit tests (native cc)
-make           # build/gcc_ntox86_64/plc-scan, plc-iomgr, plc-sim, plc-super for QNX
+make           # build/gcc_ntox86_64/plc-scan, plc-iomgr, plc-sim, plc-super, plc-hmi for QNX
 ```
 
 ## Run on a QNX target in QEMU
@@ -138,12 +165,15 @@ Copy the programs over and run them (as root on the target):
 scp build/gcc_ntox86_64/plc-* tools/target/* root@<qnx-ip>:/tmp/plc/
 ssh root@<qnx-ip>
 cd /tmp/plc
-PATH=/tmp/plc:$PATH plc-super -o /tmp/plc 'plc-iomgr' 'plc-sim -r 500' 'plc-scan -r 5' &
-echo "force di 0 on" > /dev/plc/io; sleep 1; echo "release di 0" > /dev/plc/io   # press start
+sh run-hmi.sh                # everything under plc-super, HMI on http://<qnx-ip>:8080/
 sh demo-io.sh                # scripted tour: forcing, slay, SIGSTOP
 sh demo-sim.sh               # scripted tour: the conveyor running, faults, slay
 sh demo-super.sh             # scripted tour: crash, hang, I/O manager crash and hang, crash loop
 ```
+
+The QEMU NAT network is reachable only from the build host, so to see the
+HMI from another machine tunnel through it:
+`ssh -N -L 8080:<qnx-ip>:8080 <build-host>`, then open http://localhost:8080/.
 
 Each program also runs on its own (`./plc-iomgr &`, `./plc-sim &`,
 `./plc-scan`); `plc-super` is what keeps them up. With `-o` each child's
@@ -166,6 +196,12 @@ default): `field: OK` means the field side exchanged within that time.
 `-o` log directory. Each further argument is one command; the first is the
 I/O manager, the others start once it answers.
 
+`plc-hmi` options: `-p` port (default 8080), `-a` address to listen on
+(default 0.0.0.0), `-d` directory of `hmi.html` (default `/tmp/plc`; the
+page is read on every request, so it can be edited live). Commands from a
+script need the header: `curl -X POST -H 'X-HMI: 1' http://<target>:8080/api/cmd/start`
+(`start`, `stop`, `estop`, `estop_reset`, `jam`, `motor`).
+
 `plc-iomgr` options: `-t` watchdog timeout in ms (default 100), `-P` priority
 of the watchdog pulse (default 60).
 
@@ -186,6 +222,11 @@ virtualisation), one second of scans with the I/O exchange:
 ```
 scans=100 min=-413.7us max=433.8us mean=-1.1us sd=87.5us late=0 missed=0 io_avg=11.3us io_max=35.4us
 ```
+
+With everything running under plc-super and the HMI polled by a browser
+(2026-12-02): one-second windows typically ±60 to ±135 µs, a single spike up
+to about 0.9 ms every few seconds (the nested virtualisation), no late or
+missed scans, I/O round trip 13 to 34 µs on average.
 
 `late` counts wake-ups 2 or more periods after the previous one; `missed`
 counts timer expiries that never became a scan (`timer_getoverrun()`);

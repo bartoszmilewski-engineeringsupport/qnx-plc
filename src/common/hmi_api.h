@@ -1,0 +1,77 @@
+/* The web HMI's protocol: request parsing, the JSON it serves and the
+ * pushbuttons. Pure C with no OS calls, so it is unit-tested on the host;
+ * plc-hmi adds the sockets, /dev/plc/io and the shared memory.
+ *
+ *   GET  /                 the page (hmi.html)
+ *   GET  /api/state        I/O, PLC state, the plant picture, scan timing
+ *   GET  /api/jitter?since=N   scan intervals from index N on
+ *   POST /api/cmd/<name>   a pushbutton: start, stop, estop, estop_reset,
+ *                          jam, motor (the last two inject plant faults);
+ *                          needs the header "X-HMI: 1"
+ * Any request whose Host is a name, not an address, is refused.
+ */
+#ifndef QNXPLC_HMI_API_H
+#define QNXPLC_HMI_API_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "plc_shm.h"
+#include "plc_types.h"
+
+typedef enum {
+    HMI_BAD = 0,       /* malformed request */
+    HMI_PAGE,
+    HMI_STATE,
+    HMI_JITTER,
+    HMI_CMD,
+    HMI_NOT_FOUND,
+    HMI_METHOD,        /* right path, wrong method */
+    HMI_FORBIDDEN,     /* Host is a name, or a command without X-HMI */
+} hmi_route_t;
+
+typedef struct {
+    hmi_route_t route;
+    uint64_t    since;      /* HMI_JITTER */
+    char        cmd[24];    /* HMI_CMD */
+} hmi_request_t;
+
+/* Parse the request line of an HTTP request. */
+void hmi_parse_request(const char *req, hmi_request_t *r);
+
+typedef enum {
+    HMI_SIG_NONE = 0,
+    HMI_SIG_JAM,       /* plc-sim: toggle a jammed tote */
+    HMI_SIG_MOTOR,     /* plc-sim: toggle a broken motor */
+} hmi_signal_t;
+
+/* What a pushbutton does: a text command to /dev/plc/io (a momentary
+ * press is a force "for" some ms, ended by plc-iomgr), or a signal to plc-sim. */
+typedef struct {
+    const char  *name;
+    const char  *press;       /* written to /dev/plc/io, or NULL */
+    hmi_signal_t signal;
+} hmi_button_t;
+
+/* NULL if there is no such button. */
+const hmi_button_t *hmi_button(const char *name);
+
+/* What the HMI knows, each part valid only if its ok flag is set. */
+typedef struct {
+    int               io_ok;
+    plc_io_snapshot_t io;
+    int               sim_ok;
+    plc_sim_shm_t     sim;
+    int               scan_ok;
+    plc_scan_shm_t    scan;    /* only the fields before ring are used */
+} hmi_view_t;
+
+/* The /api/state body. Returns the length, or -1 if buf is too small. */
+int hmi_state_json(const hmi_view_t *v, char *buf, size_t len);
+
+/* The /api/jitter body: intervals in microseconds, next = index to ask for,
+ * pid = the plc-scan they come from (a new pid starts a new series). */
+int hmi_jitter_json(uint64_t next, uint32_t period_us, int32_t pid, const int32_t *dev_ns, size_t n,
+                    char *buf, size_t len);
+
+#endif

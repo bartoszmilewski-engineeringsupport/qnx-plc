@@ -33,6 +33,7 @@
 #include "jitter.h"
 #include "conveyor_prog.h"
 #include "plc_io.h"
+#include "plc_shm.h"
 
 #define PULSE_CODE_SCAN (_PULSE_CODE_MINAVAIL + 1)
 
@@ -158,6 +159,56 @@ static int io_open(const char *path)
     return fd;
 }
 
+/* Timing for the HMI, in shared memory: written from the real-time loop
+ * with no system call. Optional: without it the PLC runs the same. */
+static plc_scan_shm_t *shm_open_scan(const struct options *o)
+{
+    plc_scan_shm_t *shm = plc_shm_map(PLC_SHM_SCAN, sizeof *shm, 1);
+    if (shm == NULL) {
+        fprintf(stderr, "warning: no shared memory %s for the HMI\n", PLC_SHM_SCAN);
+        return NULL;
+    }
+    /* A writer that died mid-update left the count odd: make it even, so
+     * the begin/end pairs below leave it even when readers may read. */
+    shm->seq = (shm->seq + 1u) & ~1u;
+    plc_shm_write_begin(&shm->seq);
+    shm->pid = (int32_t)getpid();
+    shm->period_us = (uint32_t)o->period_us;
+    shm->priority = o->priority;
+    shm->report_s = (uint32_t)o->report_s;
+    memset(&shm->window, 0, sizeof shm->window);
+    shm->scans = 0;
+    memset(shm->ring, 0, sizeof shm->ring);   /* touch every page now, not in the loop */
+    __atomic_store_n(&shm->head, 0, __ATOMIC_RELEASE);
+    plc_shm_write_end(&shm->seq);
+    shm->magic = PLC_SHM_MAGIC;
+    return shm;
+}
+
+static int32_t clamp_i32(int64_t v)
+{
+    return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v;
+}
+
+static void shm_publish_window(plc_scan_shm_t *shm, const jitter_stats_t *w, uint64_t scans,
+                               uint64_t io_sum_ns, uint64_t io_count, uint64_t io_max_ns)
+{
+    plc_jitter_summary_t j;
+    j.scans = (uint32_t)w->count;
+    j.min_ns = clamp_i32(w->count ? w->min_dev_ns : 0);
+    j.max_ns = clamp_i32(w->count ? w->max_dev_ns : 0);
+    j.mean_ns = clamp_i32((int64_t)jitter_mean_ns(w));
+    j.sd_ns = clamp_i32((int64_t)jitter_stddev_ns(w));
+    j.late = (uint32_t)w->late;
+    j.missed = (uint32_t)w->missed;
+    j.io_avg_ns = (uint32_t)(io_count ? io_sum_ns / io_count : 0);
+    j.io_max_ns = (uint32_t)io_max_ns;
+    plc_shm_write_begin(&shm->seq);
+    shm->window = j;
+    shm->scans = scans;
+    plc_shm_write_end(&shm->seq);
+}
+
 static void print_histogram(const jitter_stats_t *s)
 {
     printf("jitter histogram (|deviation|):\n");
@@ -260,6 +311,8 @@ int main(int argc, char **argv)
     unsigned long us_carry = 0;
 
     memset(&outputs, 0, sizeof outputs);
+    plc_scan_shm_t *shm = shm_open_scan(&opt);
+    uint64_t prev_t = 0;
 
     while (!g_stop && (opt.scans == 0 || scan_no < opt.scans)) {
         struct _pulse pulse;
@@ -283,6 +336,10 @@ int main(int argc, char **argv)
         uint64_t t = now_ns();
         jitter_sample(&window, t);
         jitter_sample(&total, t);
+        if (shm != NULL && prev_t != 0) {
+            plc_shm_ring_push(shm, clamp_i32((int64_t)(t - prev_t) - (int64_t)opt.period_us * 1000));
+        }
+        prev_t = t;
 
         /* Expiries that fired while this pulse was still pending were folded
          * into it: those scan slots are lost. */
@@ -323,6 +380,9 @@ int main(int argc, char **argv)
             if (io_count && n > 0 && (size_t)n < sizeof line) {
                 snprintf(line + n, sizeof line - (size_t)n, " io_avg=%.1fus io_max=%.1fus",
                          (double)io_sum_ns / (double)io_count / 1000.0, (double)io_max_ns / 1000.0);
+            }
+            if (shm != NULL) {
+                shm_publish_window(shm, &window, scan_no, io_sum_ns, io_count, io_max_ns);
             }
             io_max_ns = io_sum_ns = io_count = 0;
             printf("%s\n", line);

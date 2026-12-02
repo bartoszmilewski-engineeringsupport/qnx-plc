@@ -24,7 +24,9 @@
 #include <sys/neutrino.h>
 #include <sys/siginfo.h>
 
+#include "conveyor_io.h"
 #include "conveyor_sim.h"
+#include "plc_shm.h"
 #include "plc_io.h"
 
 #define PULSE_CODE_STEP (_PULSE_CODE_MINAVAIL + 1)
@@ -50,6 +52,34 @@ static uint64_t now_ns(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+/* A picture of the plant for the HMI (a real plant would have a camera).
+ * The PLC never sees this: its inputs come only through /dev/plc/io. */
+static void shm_publish(plc_sim_shm_t *shm, const conveyor_sim_t *sim, const plc_outputs_t *out,
+                        int io_connected)
+{
+    plc_shm_write_begin(&shm->seq);
+    shm->belt_len_m = (float)sim->p.belt_len;
+    shm->tote_len_m = (float)sim->p.tote_len;
+    shm->pe_in_m = (float)sim->p.pe_infeed;
+    shm->pe_out_m = (float)sim->p.pe_outfeed;
+    shm->t_s = (float)sim->t;
+    shm->speed_mps = (float)sim->v;
+    int n = sim->n < PLC_SHM_TOTES ? sim->n : PLC_SHM_TOTES;
+    shm->ntotes = n;
+    for (int i = 0; i < n; i++) {
+        shm->tote_m[i] = (float)sim->tote[i];
+    }
+    shm->queue = sim->queue;
+    shm->delivered = (uint32_t)sim->delivered;
+    shm->motor_on = (out->dq & PLC_BIT(DQ_MOTOR_RUN)) != 0;
+    shm->release_on = (out->dq & PLC_BIT(DQ_INFEED_RELEASE)) != 0;
+    shm->ds_ready = (uint32_t)sim_downstream_ready(sim);
+    shm->jammed = (uint32_t)sim->jammed;
+    shm->motor_broken = (uint32_t)sim->motor_broken;
+    shm->io_connected = (uint32_t)io_connected;
+    plc_shm_write_end(&shm->seq);
 }
 
 static void usage(const char *prog)
@@ -126,6 +156,14 @@ int main(int argc, char **argv)
 
     conveyor_sim_t sim;
     sim_init(&sim, &params);
+    plc_sim_shm_t *shm = plc_shm_map(PLC_SHM_SIM, sizeof *shm, 1);
+    if (shm == NULL) {
+        fprintf(stderr, "warning: no shared memory %s for the HMI\n", PLC_SHM_SIM);
+    } else {
+        shm->seq = (shm->seq + 1u) & ~1u;   /* even, even if a writer died mid-update */
+        shm->pid = (int32_t)getpid();
+        shm->magic = PLC_SHM_MAGIC;
+    }
     const double dt = (double)period_us / 1e6;
 
     int fd = -1;
@@ -201,6 +239,9 @@ int main(int argc, char **argv)
         }
 
         sim_step(&sim, &out, dt);
+        if (shm != NULL) {
+            shm_publish(shm, &sim, &out, fd != -1);
+        }
 
         if (now >= next_report) {
             sim_format(&sim, &out, line, sizeof line);
@@ -213,6 +254,10 @@ int main(int argc, char **argv)
     timer_delete(timer);
     if (fd != -1) {
         close(fd);
+    }
+    if (shm != NULL) {
+        shm->magic = 0;   /* nobody signals a pid that may be reused */
+        shm->pid = 0;
     }
     printf("plc-sim: stopped at %.2f s, %llu totes delivered\n", sim.t,
            (unsigned long long)sim.delivered);

@@ -12,19 +12,23 @@ QBUILD := build/$(QARCH)
 HBUILD := build/host
 
 HEADERS := $(wildcard src/common/*.h)
-PROGS   := plc-scan plc-iomgr plc-sim plc-super
-TESTS   := test_jitter test_io_image test_conveyor_sim test_conveyor_prog test_supervise
+PROGS   := plc-scan plc-iomgr plc-sim plc-super plc-hmi
+TESTS   := test_jitter test_io_image test_conveyor_sim test_conveyor_prog test_supervise test_plc_shm test_hmi_api
 
 all: $(addprefix $(QBUILD)/,$(PROGS))
 
-$(QBUILD)/plc-scan: src/scan/main.c src/common/jitter.c src/common/conveyor_prog.c $(HEADERS) | $(QBUILD)
-	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/scan/main.c src/common/jitter.c src/common/conveyor_prog.c -lm
+$(QBUILD)/plc-scan: src/scan/main.c src/common/jitter.c src/common/conveyor_prog.c src/common/plc_shm.c $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/scan/main.c src/common/jitter.c src/common/conveyor_prog.c src/common/plc_shm.c -lm
 
 $(QBUILD)/plc-iomgr: src/iomgr/main.c src/common/io_image.c $(HEADERS) | $(QBUILD)
 	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/iomgr/main.c src/common/io_image.c
 
-$(QBUILD)/plc-sim: src/sim/main.c src/common/conveyor_sim.c $(HEADERS) | $(QBUILD)
-	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/sim/main.c src/common/conveyor_sim.c -lm
+$(QBUILD)/plc-sim: src/sim/main.c src/common/conveyor_sim.c src/common/plc_shm.c $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/sim/main.c src/common/conveyor_sim.c src/common/plc_shm.c -lm
+
+HMI_SRC := src/hmi/main.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c src/common/plc_shm.c
+$(QBUILD)/plc-hmi: $(HMI_SRC) $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ $(HMI_SRC) -lsocket
 
 $(QBUILD)/plc-super: src/super/main.c src/common/supervise.c $(HEADERS) | $(QBUILD)
 	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/super/main.c src/common/supervise.c
@@ -46,6 +50,12 @@ $(HBUILD)/test_conveyor_prog: tests/test_conveyor_prog.c src/common/conveyor_pro
 
 $(HBUILD)/test_supervise: tests/test_supervise.c src/common/supervise.c $(HEADERS) tests/check.h | $(HBUILD)
 	$(HOSTCC) $(CFLAGS) -o $@ tests/test_supervise.c src/common/supervise.c
+
+$(HBUILD)/test_plc_shm: tests/test_plc_shm.c src/common/plc_shm.c $(HEADERS) tests/check.h | $(HBUILD)
+	$(HOSTCC) $(CFLAGS) -o $@ tests/test_plc_shm.c src/common/plc_shm.c
+
+$(HBUILD)/test_hmi_api: tests/test_hmi_api.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c $(HEADERS) tests/check.h | $(HBUILD)
+	$(HOSTCC) $(CFLAGS) -o $@ tests/test_hmi_api.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c
 
 $(QBUILD) $(HBUILD):
 	mkdir -p $@

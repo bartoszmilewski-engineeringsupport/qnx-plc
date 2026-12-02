@@ -34,4 +34,14 @@ typedef struct {
     uint64_t safe_trips;
 } plc_io_status_t;
 
+/* Everything an HMI shows (PLC_DCMD_SNAPSHOT). */
+typedef struct {
+    plc_io_status_t st;
+    plc_inputs_t    in;         /* as the controller sees them: forces applied */
+    plc_outputs_t   out;        /* as the field sees them: 0 when safe */
+    plc_outputs_t   ctrl_out;   /* as the controller last wrote them */
+    uint32_t        force_mask;
+    uint32_t        force_val;
+} plc_io_snapshot_t;
+
 #endif

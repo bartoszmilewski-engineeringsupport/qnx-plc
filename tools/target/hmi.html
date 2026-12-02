@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QNX-PLC conveyor HMI</title>
+<style>
+  :root {
+    --bg: #14181d; --panel: #1d232a; --line: #2c343d; --text: #d9e0e7; --dim: #8593a1;
+    --green: #2ecc71; --red: #e74c3c; --amber: #f0a020; --blue: #4aa3df; --tote: #c8a46a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 18px;
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0 12px 0 0; font-weight: 600; }
+  .badge { padding: 3px 10px; border-radius: 4px; font-weight: 600; font-size: 13px;
+           background: var(--line); color: var(--text); white-space: nowrap; }
+  .badge.ok { background: #1d4d33; color: #8ff0b8; }
+  .badge.bad { background: #5a1f1a; color: #ffb4aa; }
+  .badge.warn { background: #5a4310; color: #ffd98a; }
+  .spacer { flex: 1; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; padding: 14px 18px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+  .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim);
+              margin: 0 0 10px; font-weight: 600; }
+  svg { width: 100%; height: auto; display: block; }
+  .counters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 10px; }
+  .counter { background: var(--bg); border-radius: 4px; padding: 8px 10px; }
+  .counter b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .counter span { color: var(--dim); font-size: 12px; }
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 6px; padding: 14px 8px;
+           cursor: pointer; color: #fff; }
+  button:active { transform: translateY(1px); }
+  .b-start { background: #1e8e4e; }
+  .b-stop { background: #3b4550; }
+  .b-estop { grid-column: span 2; background: #c0392b; padding: 20px; font-size: 17px;
+             border: 3px solid #f1c40f; }
+  .b-estop.latched { background: #6d1f17; }
+  .b-fault { background: #2c343d; border: 1px solid var(--line); font-weight: 500; }
+  .b-fault.on { background: #5a4310; border-color: var(--amber); }
+  .note { color: var(--dim); font-size: 12px; margin: 8px 0 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 3px 4px; border-bottom: 1px solid var(--line); }
+  td.addr { color: var(--dim); font-family: ui-monospace, Consolas, monospace; width: 48px; }
+  .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: #39424c;
+         vertical-align: -1px; }
+  .dot.on { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .forced { color: var(--amber); font-weight: 700; font-size: 11px; margin-left: 4px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 14px; margin-top: 8px;
+           font-variant-numeric: tabular-nums; }
+  .stats div span { color: var(--dim); font-size: 12px; display: block; }
+  canvas { width: 100%; height: 220px; display: block; background: var(--bg); border-radius: 4px; }
+  .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  main > section { align-self: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>QNX-PLC &middot; Conveyor 1</h1>
+  <span class="badge" id="b-plc">PLC &hellip;</span>
+  <span class="badge" id="b-io">I/O &hellip;</span>
+  <span class="badge" id="b-field">Field &hellip;</span>
+  <span class="spacer"></span>
+  <span class="badge" id="b-conn">connecting</span>
+</header>
+
+<main>
+  <div class="col">
+  <section class="panel">
+    <h2>Line</h2>
+    <svg id="belt" viewBox="0 0 1000 250" role="img" aria-label="Conveyor belt">
+      <defs>
+        <pattern id="belt-tex" width="20" height="14" patternUnits="userSpaceOnUse">
+          <rect width="20" height="14" fill="#2a3138"/>
+          <line x1="0" y1="0" x2="0" y2="14" stroke="#353e47" stroke-width="2"/>
+        </pattern>
+      </defs>
+      <!-- infeed queue -->
+      <text x="20" y="40" fill="#8593a1" font-size="13">INFEED QUEUE</text>
+      <g id="queue"></g>
+      <!-- belt -->
+      <rect id="belt-body" x="150" y="150" width="740" height="16" rx="8" fill="url(#belt-tex)"/>
+      <circle cx="158" cy="158" r="12" fill="#3b4550"/>
+      <circle cx="882" cy="158" r="12" fill="#3b4550"/>
+      <!-- release gate -->
+      <rect id="gate" x="140" y="96" width="6" height="54" fill="#e74c3c"/>
+      <text x="118" y="88" fill="#8593a1" font-size="11">RELEASE</text>
+      <!-- photo-eyes -->
+      <g id="eye-in"><line y1="80" y2="150" stroke-width="2" stroke-dasharray="4 4"/><circle cy="78" r="6"/><text y="64" font-size="11" fill="#8593a1" text-anchor="middle">PE infeed</text></g>
+      <g id="eye-out"><line y1="80" y2="150" stroke-width="2" stroke-dasharray="4 4"/><circle cy="78" r="6"/><text y="64" font-size="11" fill="#8593a1" text-anchor="middle">PE outfeed</text></g>
+      <g id="totes"></g>
+      <!-- downstream -->
+      <rect id="ds" x="905" y="110" width="85" height="56" rx="4" fill="#2c343d"/>
+      <text x="947" y="132" fill="#d9e0e7" font-size="11" text-anchor="middle">DOWNSTREAM</text>
+      <text id="ds-text" x="947" y="152" font-size="13" font-weight="700" text-anchor="middle">&hellip;</text>
+      <!-- motor -->
+      <g transform="translate(500,205)">
+        <rect x="-60" y="-18" width="120" height="36" rx="5" fill="#2c343d"/>
+        <circle id="motor" cx="-38" cy="0" r="11" fill="#39424c"/>
+        <text x="-38" y="4" font-size="11" text-anchor="middle" fill="#14181d" font-weight="700">M</text>
+        <text id="motor-text" x="-18" y="5" font-size="13" fill="#d9e0e7">stopped</text>
+      </g>
+      <text id="speed" x="150" y="210" fill="#8593a1" font-size="13">0.00 m/s</text>
+      <!-- stack light -->
+      <g transform="translate(30,170)">
+        <rect x="-4" y="-4" width="28" height="56" rx="4" fill="#2c343d"/>
+        <circle id="lamp-red" cx="10" cy="10" r="9" fill="#3a1d1a"/>
+        <circle id="lamp-green" cx="10" cy="34" r="9" fill="#173323"/>
+        <text x="34" y="14" font-size="11" fill="#8593a1">fault</text>
+        <text x="34" y="38" font-size="11" fill="#8593a1">running</text>
+      </g>
+      <text id="fault-text" x="500" y="30" font-size="16" font-weight="700" fill="#ffb4aa" text-anchor="middle"></text>
+    </svg>
+    <div class="counters">
+      <div class="counter"><b id="c-delivered">0</b><span>delivered</span></div>
+      <div class="counter"><b id="c-onbelt">0</b><span>on the belt</span></div>
+      <div class="counter"><b id="c-queue">0</b><span>waiting at infeed</span></div>
+      <div class="counter"><b id="c-time">0 s</b><span>plant time</span></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Scan cycle: deviation of each interval from the period (last 20 s)</h2>
+    <canvas id="jitter" width="1600" height="220"></canvas>
+    <div class="stats">
+      <div><span>period / priority</span><b id="s-period">&hellip;</b></div>
+      <div><span>worst |deviation|, 20 s</span><b id="s-worst">&hellip;</b></div>
+      <div><span>min / max, last window</span><b id="s-minmax">&hellip;</b></div>
+      <div><span>std dev, last window</span><b id="s-sd">&hellip;</b></div>
+      <div><span>late / missed scans</span><b id="s-late">&hellip;</b></div>
+      <div><span>I/O exchange avg / max</span><b id="s-io">&hellip;</b></div>
+      <div><span>scans</span><b id="s-scans">&hellip;</b></div>
+      <div><span>controller pid / safe trips</span><b id="s-pid">&hellip;</b></div>
+    </div>
+  </section>
+  </div>
+
+  <section class="panel">
+    <h2>Operator</h2>
+    <div class="buttons">
+      <button class="b-start" data-cmd="start">START</button>
+      <button class="b-stop" data-cmd="stop">STOP</button>
+      <button class="b-estop" id="estop" data-cmd="estop">EMERGENCY STOP</button>
+    </div>
+    <p class="note">Start acknowledges a fault; the next start runs the line.
+       The buttons force the field inputs in plc-iomgr. A real e-stop is hard-wired.</p>
+    <h2 style="margin-top:16px">Inject a plant fault</h2>
+    <div class="buttons">
+      <button class="b-fault" id="f-jam" data-cmd="jam">Jam a tote</button>
+      <button class="b-fault" id="f-motor" data-cmd="motor">Break the motor</button>
+    </div>
+    <h2 style="margin-top:16px">I/O</h2>
+    <table id="io"></table>
+  </section>
+
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const SVGNS = "http://www.w3.org/2000/svg";
+const DI = ["Start pushbutton", "Stop pushbutton (NC)", "E-stop (NC)", "Motor running feedback",
+            "Photo-eye infeed", "Photo-eye outfeed", "Downstream ready"];
+const DQ = ["Motor run", "Lamp running", "Lamp fault", "Infeed release"];
+const BELT_X0 = 150, BELT_W = 740;
+
+let state = null;
+
+function badge(el, text, cls) {
+  el.textContent = text;
+  el.className = "badge" + (cls ? " " + cls : "");
+}
+
+function bit(v, n) { return ((v >>> n) & 1) === 1; }
+
+function svg(tag, attrs) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+
+function drawIoTable(io) {
+  const t = $("io");
+  t.textContent = "";
+  const row = (addr, name, on, forced) => {
+    const tr = t.insertRow();
+    const a = tr.insertCell(); a.className = "addr"; a.textContent = addr;
+    const d = tr.insertCell(); const dot = document.createElement("span");
+    dot.className = "dot" + (on ? " on" : ""); d.appendChild(dot);
+    const n = tr.insertCell(); n.textContent = name;
+    if (forced) { const f = document.createElement("span"); f.className = "forced"; f.textContent = "FORCED"; n.appendChild(f); }
+  };
+  DI.forEach((name, i) => row("DI" + i, name, io.ok && bit(io.di, i), io.ok && bit(io.force_mask, i)));
+  DQ.forEach((name, i) => row("DQ" + i, name, io.ok && bit(io.dq, i), false));
+}
+
+function drawLine(s) {
+  const io = s.io, sim = s.sim;
+  const scale = sim.ok ? BELT_W / sim.belt : BELT_W / 3;
+  const x = (m) => BELT_X0 + m * scale;
+
+  // totes on the belt
+  const g = $("totes");
+  g.textContent = "";
+  if (sim.ok) {
+    sim.totes.forEach((front, i) => {
+      const w = sim.tote * scale;
+      const stuck = i === 0 && sim.jammed;
+      g.appendChild(svg("rect", { x: x(front) - w, y: 104, width: w - 2, height: 44, rx: 3,
+        fill: "#c8a46a", stroke: stuck ? "#e74c3c" : "#8a6d3b", "stroke-width": stuck ? 4 : 1.5 }));
+    });
+  }
+  // infeed queue
+  const q = $("queue");
+  q.textContent = "";
+  const nq = sim.ok ? Math.min(sim.queue, 6) : 0;
+  for (let i = 0; i < nq; i++) {
+    q.appendChild(svg("rect", { x: 20 + (i % 3) * 36, y: 52 + Math.floor(i / 3) * 30, width: 32, height: 26,
+      rx: 2, fill: "#c8a46a", stroke: "#8a6d3b" }));
+  }
+  // photo-eyes: red when blocked
+  const eye = (id, m, blocked) => {
+    const e = $(id);
+    const cx = x(m);
+    const col = blocked ? "#e74c3c" : "#2ecc71";
+    e.querySelector("line").setAttribute("x1", cx); e.querySelector("line").setAttribute("x2", cx);
+    e.querySelector("line").setAttribute("stroke", col);
+    e.querySelector("circle").setAttribute("cx", cx); e.querySelector("circle").setAttribute("fill", col);
+    e.querySelector("text").setAttribute("x", cx);
+  };
+  eye("eye-in", sim.ok ? sim.pe_in : 0.3, io.ok && bit(io.di, 4));
+  eye("eye-out", sim.ok ? sim.pe_out : 2.9, io.ok && bit(io.di, 5));
+
+  const motorCmd = io.ok && bit(io.dq, 0), motorFb = io.ok && bit(io.di, 3);
+  $("motor").setAttribute("fill", motorFb ? "#2ecc71" : motorCmd ? "#f0a020" : "#39424c");
+  $("motor-text").textContent = motorFb ? "running" : motorCmd ? "no feedback" : "stopped";
+  $("gate").setAttribute("fill", io.ok && bit(io.dq, 3) ? "#2ecc71" : "#e74c3c");
+  $("speed").textContent = (sim.ok ? sim.speed : 0).toFixed(2) + " m/s";
+  const ready = io.ok && bit(io.di, 6);
+  $("ds").setAttribute("fill", ready ? "#1d4d33" : "#5a4310");
+  $("ds-text").textContent = ready ? "READY" : "BUSY";
+  $("ds-text").setAttribute("fill", ready ? "#8ff0b8" : "#ffd98a");
+  $("lamp-green").setAttribute("fill", io.ok && bit(io.dq, 1) ? "#2ecc71" : "#173323");
+  $("lamp-red").setAttribute("fill", io.ok && bit(io.dq, 2) ? "#e74c3c" : "#3a1d1a");
+  $("fault-text").textContent = s.plc.ok && s.plc.state === "FAULT" ? "FAULT: " + s.plc.fault : "";
+
+  $("c-delivered").textContent = sim.ok ? sim.delivered : "–";
+  $("c-onbelt").textContent = sim.ok ? sim.totes.length : "–";
+  $("c-queue").textContent = sim.ok ? sim.queue : "–";
+  $("c-time").textContent = sim.ok ? Math.floor(sim.t) + " s" : "–";
+}
+
+function render(s) {
+  const io = s.io;
+  if (!s.plc.ok) badge($("b-plc"), "PLC: no controller", "warn");
+  else if (s.plc.state === "RUNNING") badge($("b-plc"), "PLC: RUNNING", "ok");
+  else if (s.plc.state === "FAULT") badge($("b-plc"), "PLC: FAULT – " + s.plc.fault, "bad");
+  else badge($("b-plc"), "PLC: " + s.plc.state, "");
+  if (!io.ok) badge($("b-io"), "I/O manager: not running", "bad");
+  else if (io.state === "RUN") badge($("b-io"), "Outputs: live", "ok");
+  else badge($("b-io"), "Outputs: SAFE (" + io.safe_reason + ")", "warn");
+  badge($("b-field"), io.ok && io.field_ok ? "Field I/O: OK" : "Field I/O: lost", io.ok && io.field_ok ? "ok" : "bad");
+
+  const estopLatched = io.ok && bit(io.force_mask, 2) && !bit(io.force_val, 2);
+  const eb = $("estop");
+  eb.dataset.cmd = estopLatched ? "estop_reset" : "estop";
+  eb.textContent = estopLatched ? "RELEASE E-STOP" : "EMERGENCY STOP";
+  eb.className = "b-estop" + (estopLatched ? " latched" : "");
+  $("f-jam").className = "b-fault" + (s.sim.ok && s.sim.jammed ? " on" : "");
+  $("f-jam").textContent = s.sim.ok && s.sim.jammed ? "Clear the jam" : "Jam a tote";
+  $("f-motor").className = "b-fault" + (s.sim.ok && s.sim.motor_broken ? " on" : "");
+  $("f-motor").textContent = s.sim.ok && s.sim.motor_broken ? "Repair the motor" : "Break the motor";
+
+  drawLine(s);
+  drawIoTable(io);
+
+  const sc = s.scan;
+  if (sc.ok) {
+    const w = sc.window;
+    $("s-period").textContent = (sc.period_us / 1000) + " ms / FIFO " + sc.priority;
+    $("s-minmax").textContent = w.min_us.toFixed(1) + " / " + w.max_us.toFixed(1) + " µs";
+    $("s-sd").textContent = w.sd_us.toFixed(1) + " µs";
+    $("s-late").textContent = w.late + " / " + w.missed;
+    $("s-io").textContent = w.io_avg_us.toFixed(1) + " / " + w.io_max_us.toFixed(1) + " µs";
+    $("s-scans").textContent = sc.scans.toLocaleString();
+  } else {
+    ["s-period", "s-minmax", "s-sd", "s-late", "s-io", "s-scans"].forEach((id) => $(id).textContent = "–");
+  }
+  $("s-pid").textContent = (io.ok && io.controller_pid ? io.controller_pid : "none") + " / " + (io.ok ? io.safe_trips : "–");
+}
+
+async function pollState() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    state = await r.json();
+    render(state);
+    badge($("b-conn"), "live", "ok");
+  } catch (e) {
+    badge($("b-conn"), "HMI server unreachable", "bad");
+  }
+  setTimeout(pollState, 150);
+}
+
+// --- jitter chart ---
+const KEEP = 2000;       // 20 s at 10 ms
+let samples = [];
+let next = 0;
+let scanPid = 0;
+
+async function pollJitter() {
+  try {
+    const r = await fetch("/api/jitter?since=" + next, { cache: "no-store" });
+    const j = await r.json();
+    if (j.pid !== scanPid || j.next < next) samples = [];   // plc-scan restarted
+    scanPid = j.pid;
+    next = j.next;
+    samples = samples.concat(j.us);
+    const keep = j.period_us ? Math.round(20e6 / j.period_us) : KEEP;
+    if (samples.length > keep) samples = samples.slice(samples.length - keep);
+    drawJitter(keep);
+  } catch (e) { /* the state poll shows the connection */ }
+  setTimeout(pollJitter, 500);
+}
+
+function niceRange(v) {
+  const steps = [50, 100, 200, 500, 1000, 2000, 5000, 10000];
+  for (const s of steps) if (v <= s) return s;
+  return Math.ceil(v / 10000) * 10000;
+}
+
+function drawJitter(keep) {
+  const c = $("jitter"), g = c.getContext("2d");
+  const W = c.width, H = c.height, L = 70, R = 10, T = 10, B = 24;
+  g.clearRect(0, 0, W, H);
+  let worst = 0;
+  for (const v of samples) worst = Math.max(worst, Math.abs(v));
+  const range = niceRange(Math.max(worst, 20));
+  const y = (v) => T + (H - T - B) * (0.5 - v / (2 * range));
+  const x = (i) => L + (W - L - R) * (i + keep - samples.length) / Math.max(keep - 1, 1);
+
+  g.font = "20px system-ui, sans-serif";
+  g.fillStyle = "#8593a1";
+  g.strokeStyle = "#2c343d";
+  g.lineWidth = 1;
+  [-range, -range / 2, 0, range / 2, range].forEach((v) => {
+    g.beginPath(); g.moveTo(L, y(v)); g.lineTo(W - R, y(v)); g.stroke();
+    g.fillText((v > 0 ? "+" : "") + v + " µs", 2, y(v) + 6);
+  });
+  g.fillText("−20 s", L, H - 2);
+  g.fillText("now", W - R - 40, H - 2);
+
+  g.strokeStyle = "#4aa3df";
+  g.lineWidth = 1.5;
+  g.beginPath();
+  samples.forEach((v, i) => { if (i === 0) g.moveTo(x(i), y(v)); else g.lineTo(x(i), y(v)); });
+  g.stroke();
+  $("s-worst").textContent = samples.length ? worst.toFixed(1) + " µs" : "–";
+}
+
+document.querySelectorAll("button[data-cmd]").forEach((b) => {
+  b.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/cmd/" + b.dataset.cmd, { method: "POST", headers: { "X-HMI": "1" } });
+      if (!r.ok) { const j = await r.json(); alert(j.error || r.statusText); }
+    } catch (e) { alert("HMI server unreachable"); }
+  });
+});
+
+pollState();
+pollJitter();
+</script>
+</body>
+</html>

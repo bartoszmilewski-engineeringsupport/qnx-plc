@@ -122,18 +122,19 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
     /* One command per line. Try them all on a copy first, so a write with a
      * bad line changes nothing. */
     char check[sizeof text];
+    uint64_t now = now_ns();
     io_image_t trial = g_img;
     char *save = NULL;
     memcpy(check, text, nbytes + 1);
     for (char *line = strtok_r(check, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-        status = io_image_command(&trial, line);
+        status = io_image_command(&trial, line, now);
         if (status != EOK) {
             return status;
         }
     }
     save = NULL;
     for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-        io_image_command(&g_img, line);
+        io_image_command(&g_img, line, now);
         printf("plc-iomgr: command \"%s\"\n", line);
         fflush(stdout);
     }
@@ -152,6 +153,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
 
     plc_xchg_t x;
     plc_io_status_t st;
+    plc_io_snapshot_t snap;
     const void *reply = &x;
     size_t reply_bytes = 0;
     uint64_t now = now_ns();
@@ -201,6 +203,13 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
         io_image_status(&g_img, &st, now);   /* the watchdog tick trips, not this */
         reply = &st;
         reply_bytes = sizeof st;
+    } else if (dcmd == (unsigned)PLC_DCMD_SNAPSHOT) {
+        if (msg->i.nbytes < sizeof snap) {
+            return EINVAL;
+        }
+        io_image_snapshot(&g_img, &snap, now);
+        reply = &snap;
+        reply_bytes = sizeof snap;
     } else {
         return ENOSYS;
     }

@@ -1,0 +1,90 @@
+/* Shared memory the HMI reads: plc-scan publishes its timing, plc-sim a
+ * picture of the plant. One writer each, any number of readers.
+ *
+ * The writer never waits for a reader and makes no system call to publish:
+ * plc-scan writes from its real-time loop. Readers copy under a sequence
+ * lock and retry when the writer was in the middle of an update.
+ *
+ * This is a view for people, not a control path: the PLC's inputs and outputs
+ * go only through /dev/plc/io.
+ */
+#ifndef QNXPLC_PLC_SHM_H
+#define QNXPLC_PLC_SHM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define PLC_SHM_MAGIC 0x504c4331u   /* "PLC1" */
+#define PLC_SHM_SCAN  "/plc-scan"
+#define PLC_SHM_SIM   "/plc-sim"
+
+#define PLC_SHM_RING  4096          /* scan intervals kept: 41 s at 10 ms */
+#define PLC_SHM_TOTES 16
+
+typedef struct {
+    uint32_t scans;
+    int32_t  min_ns, max_ns;        /* deviation of an interval from the period */
+    int32_t  mean_ns, sd_ns;
+    uint32_t late, missed;
+    uint32_t io_avg_ns, io_max_ns;  /* round trip of the I/O exchange */
+} plc_jitter_summary_t;
+
+typedef struct {
+    uint32_t magic;                 /* PLC_SHM_MAGIC once initialised */
+    uint32_t seq;                   /* sequence lock over the fields up to ring */
+    int32_t  pid;
+    uint32_t period_us;
+    int32_t  priority;
+    uint32_t report_s;
+    plc_jitter_summary_t window;    /* the last report window */
+    uint64_t scans;
+    uint64_t head;                  /* intervals written; interval i is ring[i % PLC_SHM_RING] */
+    int32_t  ring[PLC_SHM_RING];    /* deviation of each interval from the period, ns */
+} plc_scan_shm_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t seq;
+    int32_t  pid;
+    float    belt_len_m, tote_len_m, pe_in_m, pe_out_m;
+    float    t_s;
+    float    speed_mps;
+    int32_t  ntotes;
+    float    tote_m[PLC_SHM_TOTES];  /* front edge of each tote on the belt */
+    int32_t  queue;                  /* totes waiting at the infeed */
+    uint32_t delivered;
+    uint32_t motor_on, release_on, ds_ready;
+    uint32_t jammed, motor_broken;   /* injected faults */
+    uint32_t io_connected;
+} plc_sim_shm_t;
+
+/* Writer side of the sequence lock. */
+static inline void plc_shm_write_begin(uint32_t *seq)
+{
+    __atomic_store_n(seq, __atomic_load_n(seq, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+static inline void plc_shm_write_end(uint32_t *seq)
+{
+    __atomic_store_n(seq, __atomic_load_n(seq, __ATOMIC_RELAXED) + 1, __ATOMIC_RELEASE);
+}
+
+/* Copy len bytes of a published struct (from its start) consistently.
+ * Returns 0, or -1 if the writer kept it busy (or died mid-update). */
+int plc_shm_read(const void *shm, const uint32_t *seq, void *dst, size_t len);
+
+/* Append one interval to the ring (writer). */
+void plc_shm_ring_push(plc_scan_shm_t *s, int32_t dev_ns);
+
+/* Copy the intervals from index *since on, at most max of them (the newest
+ * if more are there). Intervals already overwritten are skipped. Returns the
+ * number copied and sets *since past the last one; if the writer started
+ * over (head < *since), starts again from 0. */
+size_t plc_shm_ring_read(const plc_scan_shm_t *s, uint64_t *since, int32_t *dst, size_t max);
+
+/* Map a shared memory object of size bytes. writer: create it if needed.
+ * Returns NULL if it does not exist (reader) or on error. */
+void *plc_shm_map(const char *name, size_t size, int writer);
+
+#endif

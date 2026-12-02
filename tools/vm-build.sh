@@ -45,7 +45,12 @@ if [ -z "$target" ]; then
 fi
 opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 ssh -n "${opts[@]}" root@"$target" \
-    'for p in plc-scan plc-iomgr plc-sim; do slay -f "$p" >/dev/null 2>&1 || true; done; mkdir -p /tmp/plc'
+    'for p in plc-super plc-hmi plc-scan plc-sim plc-iomgr; do slay -f "$p" >/dev/null 2>&1 || true; done
+     running() { pidin -f n | grep -q "/plc-"; }
+     i=0; while running && [ $i -lt 20 ]; do sleep 0.2; i=$((i+1)); done
+     for p in plc-super plc-hmi plc-scan plc-sim plc-iomgr; do slay -f -s KILL "$p" >/dev/null 2>&1 || true; done
+     i=0; while running && [ $i -lt 10 ]; do sleep 0.2; i=$((i+1)); done
+     mkdir -p /tmp/plc'
 scp -q "${opts[@]}" ~/qnx-plc/build/gcc_ntox86_64/plc-* ~/qnx-plc/tools/target/* root@"$target":/tmp/plc/
 ssh -n "${opts[@]}" root@"$target" 'chmod +x /tmp/plc/*'
 echo "deployed to $target:/tmp/plc"

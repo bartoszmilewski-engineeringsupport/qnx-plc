@@ -64,6 +64,13 @@ void io_image_release(io_image_t *img, uint64_t id)
 
 int io_image_check(io_image_t *img, uint64_t now_ns)
 {
+    for (int bit = 0; bit < PLC_NUM_DI; bit++) {
+        if (img->force_until[bit] != 0 && now_ns >= img->force_until[bit]) {
+            img->force_mask &= ~(1u << bit);
+            img->force_val &= ~(1u << bit);
+            img->force_until[bit] = 0;
+        }
+    }
     if (img->controller != 0 && now_ns > img->last_ctrl_ns &&
         now_ns - img->last_ctrl_ns > img->timeout_ns) {
         go_safe(img, IO_SAFE_TIMEOUT);
@@ -93,6 +100,17 @@ void io_image_status(const io_image_t *img, plc_io_status_t *st, uint64_t now_ns
     st->silent_pid = img->silent_pid;
     st->field_ok = (uint32_t)io_image_field_ok(img, now_ns);
     st->safe_trips = img->safe_trips;
+}
+
+void io_image_snapshot(const io_image_t *img, plc_io_snapshot_t *snap, uint64_t now_ns)
+{
+    memset(snap, 0, sizeof *snap);
+    io_image_status(img, &snap->st, now_ns);
+    io_image_inputs(img, &snap->in, now_ns);
+    io_image_outputs(img, &snap->out);
+    snap->ctrl_out = img->ctrl_out;
+    snap->force_mask = img->force_mask;
+    snap->force_val = img->force_val;
 }
 
 void io_image_outputs(const io_image_t *img, plc_outputs_t *out)
@@ -140,7 +158,7 @@ static int parse_bit(const char *tok)
     return (int)v;
 }
 
-int io_image_command(io_image_t *img, const char *line)
+int io_image_command(io_image_t *img, const char *line, uint64_t now_ns)
 {
     char copy[128];
     char *tok[6];
@@ -168,6 +186,7 @@ int io_image_command(io_image_t *img, const char *line)
     if (n == 2 && strcmp(tok[0], "release") == 0 && strcmp(tok[1], "all") == 0) {
         img->force_mask = 0;
         img->force_val = 0;
+        memset(img->force_until, 0, sizeof img->force_until);
         return 0;
     }
     if (n == 3 && strcmp(tok[0], "release") == 0 && strcmp(tok[1], "di") == 0) {
@@ -177,9 +196,21 @@ int io_image_command(io_image_t *img, const char *line)
         }
         img->force_mask &= ~(1u << bit);
         img->force_val &= ~(1u << bit);
+        img->force_until[bit] = 0;
         return 0;
     }
-    if (n == 4 && strcmp(tok[0], "force") == 0 && strcmp(tok[1], "di") == 0) {
+    if ((n == 4 || n == 6) && strcmp(tok[0], "force") == 0 && strcmp(tok[1], "di") == 0) {
+        /* "force di N on for MS": a momentary press that plc-iomgr ends
+         * itself, so it cannot stay pressed if the presser dies. */
+        uint64_t for_ms = 0;
+        if (n == 6) {
+            char *end = NULL;
+            unsigned long v = strcmp(tok[4], "for") == 0 ? strtoul(tok[5], &end, 10) : 0;
+            if (end == NULL || *end != '\0' || v < 1 || v > 60000) {
+                return EINVAL;
+            }
+            for_ms = v;
+        }
         int bit = parse_bit(tok[2]);
         int on;
         if (strcmp(tok[3], "on") == 0 || strcmp(tok[3], "1") == 0) {
@@ -193,6 +224,7 @@ int io_image_command(io_image_t *img, const char *line)
             return EINVAL;
         }
         img->force_mask |= 1u << bit;
+        img->force_until[bit] = for_ms ? now_ns + for_ms * 1000000ULL : 0;
         if (on) {
             img->force_val |= 1u << bit;
         } else {
