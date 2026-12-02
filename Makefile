@@ -12,8 +12,8 @@ QBUILD := build/$(QARCH)
 HBUILD := build/host
 
 HEADERS := $(wildcard src/common/*.h)
-PROGS   := plc-scan plc-iomgr plc-sim
-TESTS   := test_jitter test_io_image test_conveyor_sim test_conveyor_prog
+PROGS   := plc-scan plc-iomgr plc-sim plc-super
+TESTS   := test_jitter test_io_image test_conveyor_sim test_conveyor_prog test_supervise
 
 all: $(addprefix $(QBUILD)/,$(PROGS))
 
@@ -25,6 +25,9 @@ $(QBUILD)/plc-iomgr: src/iomgr/main.c src/common/io_image.c $(HEADERS) | $(QBUIL
 
 $(QBUILD)/plc-sim: src/sim/main.c src/common/conveyor_sim.c $(HEADERS) | $(QBUILD)
 	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/sim/main.c src/common/conveyor_sim.c -lm
+
+$(QBUILD)/plc-super: src/super/main.c src/common/supervise.c $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/super/main.c src/common/supervise.c
 
 test: $(addprefix $(HBUILD)/,$(TESTS))
 	@for t in $^; do ./$$t || exit 1; done
@@ -40,6 +43,9 @@ $(HBUILD)/test_conveyor_sim: tests/test_conveyor_sim.c src/common/conveyor_sim.c
 
 $(HBUILD)/test_conveyor_prog: tests/test_conveyor_prog.c src/common/conveyor_prog.c src/common/conveyor_sim.c $(HEADERS) tests/check.h | $(HBUILD)
 	$(HOSTCC) $(CFLAGS) -o $@ tests/test_conveyor_prog.c src/common/conveyor_prog.c src/common/conveyor_sim.c -lm
+
+$(HBUILD)/test_supervise: tests/test_supervise.c src/common/supervise.c $(HEADERS) tests/check.h | $(HBUILD)
+	$(HOSTCC) $(CFLAGS) -o $@ tests/test_supervise.c src/common/supervise.c
 
 $(QBUILD) $(HBUILD):
 	mkdir -p $@

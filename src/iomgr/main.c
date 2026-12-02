@@ -151,6 +151,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     }
 
     plc_xchg_t x;
+    plc_io_status_t st;
+    const void *reply = &x;
     size_t reply_bytes = 0;
     uint64_t now = now_ns();
     unsigned dcmd = (unsigned)msg->i.dcmd;
@@ -192,6 +194,13 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
             log_state("watchdog: controller silent");
         }
         reply_bytes = sizeof x.out;
+    } else if (dcmd == (unsigned)PLC_DCMD_STATUS) {
+        if (msg->i.nbytes < sizeof st) {
+            return EINVAL;
+        }
+        io_image_status(&g_img, &st, now);   /* the watchdog tick trips, not this */
+        reply = &st;
+        reply_bytes = sizeof st;
     } else {
         return ENOSYS;
     }
@@ -205,7 +214,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     /* Reply header + data straight from this frame. */
     iov_t iov[2];
     SETIOV(&iov[0], &msg->o, sizeof msg->o);
-    SETIOV(&iov[1], &x, reply_bytes);
+    SETIOV(&iov[1], (void *)reply, reply_bytes);
     MsgReplyv(ctp->rcvid, EOK, iov, 2);
     return _RESMGR_NOREPLY;
 }

@@ -278,6 +278,44 @@ static void test_format_truncates_safely(void)
     CHECK(buf[sizeof buf - 1] == '\0');
 }
 
+static void test_status_names_the_silent_controller(void)
+{
+    io_image_t img;
+    plc_io_status_t st;
+    plc_inputs_t in = inputs(0);
+    plc_outputs_t out = outputs(0);
+    io_image_init(&img, TIMEOUT);
+
+    io_image_claim(&img, CTRL, 42, 0);
+    io_image_field_exchange(&img, &in, &out, 10 * MS);
+    io_image_status(&img, &st, 10 * MS);
+    CHECK(st.safe == IO_SAFE_NONE);
+    CHECK(st.controller_pid == 42);
+    CHECK(st.silent_pid == 0);
+    CHECK(st.field_ok == 1);
+
+    /* Silent past the timeout: tripped, and its pid is kept for a supervisor. */
+    io_image_check(&img, 200 * MS);
+    io_image_status(&img, &st, 200 * MS);
+    CHECK(st.safe == IO_SAFE_TIMEOUT);
+    CHECK(st.controller_pid == 0);
+    CHECK(st.silent_pid == 42);
+    CHECK(st.field_ok == 0);
+    CHECK(st.safe_trips == 1);
+
+    /* A new claim clears it. */
+    io_image_claim(&img, OTHER, 43, 210 * MS);
+    io_image_status(&img, &st, 210 * MS);
+    CHECK(st.controller_pid == 43);
+    CHECK(st.silent_pid == 0);
+
+    /* A controller that closes is gone, not silent. */
+    io_image_release(&img, OTHER);
+    io_image_status(&img, &st, 220 * MS);
+    CHECK(st.safe == IO_SAFE_CLOSED);
+    CHECK(st.silent_pid == 0);
+}
+
 int main(void)
 {
     test_starts_safe_without_controller();
@@ -295,5 +333,6 @@ int main(void)
     test_format_shows_state();
     test_field_ok_follows_field_exchanges();
     test_format_truncates_safely();
+    test_status_names_the_silent_controller();
     return check_summary("io_image");
 }

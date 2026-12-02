@@ -13,6 +13,9 @@
  *
  * Usage: plc-scan [-p period_us] [-P priority] [-n scans] [-r report_s]
  *                 [-i io_path|none] [-l conveyor|mirror]
+ *
+ * SIGUSR1 makes it hang (an endless loop at its priority), to test the
+ * watchdog and plc-super.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -43,11 +46,20 @@ struct options {
 };
 
 static volatile sig_atomic_t g_stop;
+static volatile sig_atomic_t g_hang;
 
 static void on_signal(int sig)
 {
     (void)sig;
     g_stop = 1;
+}
+
+/* Fault injection: SIGUSR1 makes the scan hang in an endless loop at its
+ * real-time priority, like a PLC program stuck in a bad loop. */
+static void on_hang(int sig)
+{
+    (void)sig;
+    g_hang = 1;
 }
 
 static uint64_t now_ns(void)
@@ -181,6 +193,8 @@ int main(int argc, char **argv)
     sa.sa_handler = on_signal;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+    sa.sa_handler = on_hang;
+    sigaction(SIGUSR1, &sa, NULL);
 
     struct sched_param sp = { .sched_priority = opt.priority };
     int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
@@ -255,6 +269,12 @@ int main(int argc, char **argv)
             }
             perror("MsgReceivePulse");
             break;
+        }
+        if (g_hang) {
+            printf("plc-scan: SIGUSR1: hanging in an endless loop at priority %d\n", opt.priority);
+            fflush(stdout);
+            for (;;) {
+            }
         }
         if (pulse.code != PULSE_CODE_SCAN) {
             continue;

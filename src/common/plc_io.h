@@ -19,6 +19,9 @@
  * plc-iomgr itself is gone (an exchange fails), the field side must drive
  * its outputs to 0 on its own.
  *
+ * Supervisor (any open fd, no claim needed):
+ *   devctl(fd, PLC_DCMD_STATUS, &st, sizeof st, NULL);   st: plc_io_status_t
+ *
  * read() returns a text view of the image; write() takes text commands:
  *   force di <bit> on|off     release di <bit>     release all
  */
@@ -39,5 +42,6 @@ typedef union {
 #define PLC_DCMD_CLAIM          __DION(_DCMD_MISC, 0x50)
 #define PLC_DCMD_CTRL_EXCHANGE  __DIOTF(_DCMD_MISC, 0x51, plc_xchg_t)
 #define PLC_DCMD_FIELD_EXCHANGE __DIOTF(_DCMD_MISC, 0x52, plc_xchg_t)
+#define PLC_DCMD_STATUS         __DIOF(_DCMD_MISC, 0x53, plc_io_status_t)
 
 #endif

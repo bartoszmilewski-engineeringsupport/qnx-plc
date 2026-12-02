@@ -26,6 +26,9 @@ void io_image_init(io_image_t *img, uint64_t timeout_ns)
 static void go_safe(io_image_t *img, io_safe_reason_t why)
 {
     img->safe = why;
+    /* A controller that went silent may still be alive (hung or stopped):
+     * remember it so a supervisor can kill it. One that closed is gone. */
+    img->silent_pid = why == IO_SAFE_TIMEOUT ? img->controller_pid : 0;
     img->controller = 0;
     img->controller_pid = 0;
     memset(&img->ctrl_out, 0, sizeof img->ctrl_out);
@@ -45,6 +48,7 @@ int io_image_claim(io_image_t *img, uint64_t id, int pid, uint64_t now_ns)
     }
     img->controller = id;
     img->controller_pid = pid;
+    img->silent_pid = 0;
     img->safe = IO_SAFE_NONE;
     img->last_ctrl_ns = now_ns;
     memset(&img->ctrl_out, 0, sizeof img->ctrl_out);
@@ -79,6 +83,16 @@ void io_image_inputs(const io_image_t *img, plc_inputs_t *in, uint64_t now_ns)
     *in = img->field_in;
     in->di = (in->di & ~img->force_mask) | (img->force_val & img->force_mask);
     in->status = io_image_field_ok(img, now_ns) ? PLC_STATUS_FIELD_OK : 0;
+}
+
+void io_image_status(const io_image_t *img, plc_io_status_t *st, uint64_t now_ns)
+{
+    memset(st, 0, sizeof *st);
+    st->safe = (uint32_t)img->safe;
+    st->controller_pid = img->controller_pid;
+    st->silent_pid = img->silent_pid;
+    st->field_ok = (uint32_t)io_image_field_ok(img, now_ns);
+    st->safe_trips = img->safe_trips;
 }
 
 void io_image_outputs(const io_image_t *img, plc_outputs_t *out)

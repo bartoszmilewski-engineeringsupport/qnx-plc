@@ -27,6 +27,7 @@ typedef struct {
     uint32_t      force_val;
     uint64_t      controller;  /* id of the claiming connection, 0 = none */
     int           controller_pid;
+    int           silent_pid;  /* controller tripped by the watchdog, until the next claim */
     io_safe_reason_t safe;     /* IO_SAFE_NONE when running */
     uint64_t      timeout_ns;
     uint64_t      last_ctrl_ns;
@@ -70,6 +71,9 @@ void io_image_outputs(const io_image_t *img, plc_outputs_t *out);
 /* One text command: "force di <bit> on|off", "release di <bit>",
  * "release all". Blank lines and "#" comments are ignored. EINVAL if bad. */
 int  io_image_command(io_image_t *img, const char *line);
+
+/* State for a supervisor. */
+void io_image_status(const io_image_t *img, plc_io_status_t *st, uint64_t now_ns);
 
 /* Multi-line text view for read(); returns snprintf's result. */
 int  io_image_format(const io_image_t *img, char *buf, size_t len, uint64_t now_ns);

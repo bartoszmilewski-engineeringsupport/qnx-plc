@@ -24,4 +24,14 @@ typedef struct {
     int16_t  aq[PLC_NUM_AQ];
 } plc_outputs_t;
 
+/* State of plc-iomgr, for a supervisor (PLC_DCMD_STATUS). */
+typedef struct {
+    uint32_t safe;            /* io_safe_reason_t: 0 = running, outputs live */
+    int32_t  controller_pid;  /* 0 = no controller */
+    int32_t  silent_pid;      /* controller that lost its claim to the watchdog
+                                 (still alive, maybe hung); 0 = none */
+    uint32_t field_ok;        /* the field side exchanged within the watchdog time */
+    uint64_t safe_trips;
+} plc_io_status_t;
+
 #endif

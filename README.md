@@ -15,12 +15,15 @@ Entry for the QNX Global Hackathon 2026.
 | I/O resource manager `/dev/plc/io`: exchange, forcing, safe state on controller loss | done |
 | Conveyor plant simulator on the field side | done |
 | Conveyor PLC program: start/stop, e-stop, jam and motor faults, I/O-alive check | done |
-| Process restart (high-availability manager) | next |
-| Web HMI / Modbus TCP, live jitter graph | planned |
+| Process restart: plc-super restarts crashed or hung processes, gives up on a crash loop | done |
+| Web HMI / Modbus TCP, live jitter graph | next |
 
 ## How it fits together
 
 ```
+                                 plc-super  (prio 55)
+                    starts, restarts, kills a hung PLC; asks plc-iomgr who went silent
+                                     │
  plc-scan ── outputs ⇄ inputs ──▶ plc-iomgr ◀── inputs ⇄ outputs ── plc-sim
  PLC program                      /dev/plc/io                       conveyor plant
  10 ms timer pulse, prio 50       watchdog 100 ms, prio 60          10 ms step, prio 40
@@ -47,6 +50,31 @@ Entry for the QNX Global Hackathon 2026.
   closes its connection and plc-iomgr drops the outputs to 0 at once. If the
   controller hangs, a watchdog timer pulse (at a priority above the scan
   cycle) drops them after 100 ms, and the controller loses its claim.
+- **plc-super** starts the other three and keeps them running:
+  - the process manager sends it a pulse the moment a process dies
+    (`procmgr_event_notify_add(PROCMGR_EVENT_PROCESS_DEATH)`), `waitpid()`
+    says which and how, and it restarts it: after 200 ms, doubling up to 5 s
+    while it keeps dying, back to 200 ms after 10 s of running;
+  - a hung PLC (endless loop, stopped, deadlocked) never dies. plc-iomgr's
+    watchdog has already made the outputs safe; plc-super asks it which pid
+    went silent (`devctl PLC_DCMD_STATUS`), kills it and restarts it. It runs
+    above the scan priority, so a scan looping at priority 50 cannot starve it;
+  - a hung plc-iomgr blocks anything that sends to it, and a timeout does
+    not help: its channel asks for unblock pulses (`_NTO_CHF_UNBLOCK`), so a
+    REPLY-blocked client stays blocked until the server answers. So a
+    separate thread asks for the status, and when a request has waited
+    200 ms the main loop kills plc-iomgr (which frees that thread too).
+    plc-sim then drives its outputs to 0, and everything restarts in order.
+    Until then (about 220 ms) the field outputs hold their last values: real
+    I/O would also need its own watchdog, as fieldbus I/O modules have;
+  - more than 5 deaths within 60 s is a crash loop: it leaves the process
+    down, so the outputs stay safe until a person looks;
+  - the commands after the first start once plc-iomgr answers, so after it
+    dies everything comes back in order;
+  - if plc-super itself dies, the PLC keeps running unsupervised; a new
+    plc-super refuses to start while `/dev/plc/io` exists;
+  - a restarted PLC comes back with the line stopped: about 220 ms after a
+    crash it has the I/O again, and the line runs at the next start press.
 - **plc-sim** is the conveyor: totes wait at the infeed, enter a 3 m belt
   when the PLC releases them, pass two photo-eyes and leave at the end when
   the downstream conveyor is ready; when it is busy they stop at the end
@@ -86,7 +114,7 @@ Tested with:
 ```sh
 source ~/qnx800/qnxsdp-env.sh
 make test      # host unit tests (native cc)
-make           # build/gcc_ntox86_64/plc-scan, plc-iomgr and plc-sim for QNX
+make           # build/gcc_ntox86_64/plc-scan, plc-iomgr, plc-sim, plc-super for QNX
 ```
 
 ## Run on a QNX target in QEMU
@@ -110,13 +138,19 @@ Copy the programs over and run them (as root on the target):
 scp build/gcc_ntox86_64/plc-* tools/target/* root@<qnx-ip>:/tmp/plc/
 ssh root@<qnx-ip>
 cd /tmp/plc
-./plc-iomgr &
-./plc-sim -r 500 &
-./plc-scan -r 1              # Ctrl-C to stop; outputs go safe
-echo "force di 0 on" > /dev/plc/io     # press start
+PATH=/tmp/plc:$PATH plc-super -o /tmp/plc 'plc-iomgr' 'plc-sim -r 500' 'plc-scan -r 5' &
+echo "force di 0 on" > /dev/plc/io; sleep 1; echo "release di 0" > /dev/plc/io   # press start
 sh demo-io.sh                # scripted tour: forcing, slay, SIGSTOP
-sh demo-sim.sh               # scripted tour: the conveyor running, slay
+sh demo-sim.sh               # scripted tour: the conveyor running, faults, slay
+sh demo-super.sh             # scripted tour: crash, hang, I/O manager crash and hang, crash loop
 ```
+
+Each program also runs on its own (`./plc-iomgr &`, `./plc-sim &`,
+`./plc-scan`); `plc-super` is what keeps them up. With `-o` each child's
+output goes to `<dir>/<name>.log`.
+
+Fault injection: `slay -s USR1 plc-scan` makes the PLC hang in an endless
+loop at its priority; `slay -s SEGV plc-scan` crashes it.
 
 `plc-scan` options: `-p` period in µs (default 10000), `-P` SCHED_FIFO
 priority (default 50), `-n` number of scans (default 0, run until Ctrl-C),
@@ -127,6 +161,10 @@ for testing the I/O path).
 
 The inputs the program sees are at most one watchdog timeout old (100 ms by
 default): `field: OK` means the field side exchanged within that time.
+
+`plc-super` options: `-P` priority (default 55, keep it above plc-scan's),
+`-o` log directory. Each further argument is one command; the first is the
+I/O manager, the others start once it answers.
 
 `plc-iomgr` options: `-t` watchdog timeout in ms (default 100), `-P` priority
 of the watchdog pulse (default 60).
