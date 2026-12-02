@@ -1,0 +1,43 @@
+/* Client API of the PLC I/O resource manager (plc-iomgr), QNX only.
+ *
+ * Controller (the scan cycle):
+ *   fd = open(PLC_IO_PATH, O_RDWR);
+ *   devctl(fd, PLC_DCMD_CLAIM, NULL, 0, NULL);          once; EBUSY if taken
+ *   devctl(fd, PLC_DCMD_CTRL_EXCHANGE, &x, sizeof x, NULL);  every scan:
+ *       x.out = outputs of the last scan in, x.in = fresh inputs out
+ *
+ * Field side (the plant simulator or real I/O driver):
+ *   devctl(fd, PLC_DCMD_FIELD_EXCHANGE, &x, sizeof x, NULL);
+ *       x.in = field inputs in, x.out = outputs to drive out (all 0 in SAFE)
+ *
+ * When the controller's file descriptor closes (exit, crash, slay) or it
+ * stops exchanging for longer than the watchdog timeout, the outputs go to
+ * the safe state (all 0) and the controller loses its claim; its next
+ * exchange fails with EPERM.
+ *
+ * The field side polls, so it sees the safe state at its next exchange. If
+ * plc-iomgr itself is gone (an exchange fails), the field side must drive
+ * its outputs to 0 on its own.
+ *
+ * read() returns a text view of the image; write() takes text commands:
+ *   force di <bit> on|off     release di <bit>     release all
+ */
+#ifndef QNXPLC_PLC_IO_H
+#define QNXPLC_PLC_IO_H
+
+#include <devctl.h>
+
+#include "plc_types.h"
+
+#define PLC_IO_PATH "/dev/plc/io"
+
+typedef union {
+    plc_outputs_t out;
+    plc_inputs_t  in;
+} plc_xchg_t;
+
+#define PLC_DCMD_CLAIM          __DION(_DCMD_MISC, 0x50)
+#define PLC_DCMD_CTRL_EXCHANGE  __DIOTF(_DCMD_MISC, 0x51, plc_xchg_t)
+#define PLC_DCMD_FIELD_EXCHANGE __DIOTF(_DCMD_MISC, 0x52, plc_xchg_t)
+
+#endif

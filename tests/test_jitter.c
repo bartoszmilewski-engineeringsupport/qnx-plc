@@ -1,20 +1,9 @@
 /* Host unit tests for the jitter statistics (plain C, runs on Linux or QNX). */
-#include <stdio.h>
 #include <string.h>
 #include <math.h>
+
+#include "check.h"
 #include "jitter.h"
-
-static int g_failed;
-static int g_checks;
-
-#define CHECK(cond)                                                     \
-    do {                                                                \
-        g_checks++;                                                     \
-        if (!(cond)) {                                                  \
-            g_failed++;                                                 \
-            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
-        }                                                               \
-    } while (0)
 
 #define MS 1000000ULL
 #define US 1000ULL
@@ -169,6 +158,5 @@ int main(void)
     test_format_reports_fields_in_microseconds();
     test_format_truncates_safely();
 
-    printf("%d checks, %d failed\n", g_checks, g_failed);
-    return g_failed ? 1 : 0;
+    return check_summary("jitter");
 }

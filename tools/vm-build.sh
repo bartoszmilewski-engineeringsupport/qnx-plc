@@ -1,9 +1,12 @@
 #!/bin/bash
 # Copy this working tree to the Linux build VM, run the host tests and the QNX
-# build there, and optionally run a program on the QNX target in QEMU.
+# build there, copy the programs to /tmp/plc on the QNX target in QEMU, and
+# optionally run a shell command on the target with /tmp/plc on its PATH.
 #
-#   tools/vm-build.sh                      test + build
-#   tools/vm-build.sh run plc-scan -n 500  test + build + run on QNX
+#   tools/vm-build.sh                                  test + build + deploy
+#   tools/vm-build.sh sh 'plc-scan -i none -n 500'     ... then run on QNX
+#
+# Deploying stops any running plc-* programs on the target first.
 #
 # QNX_BUILD_VM  ssh host of the build VM (default qnx-build)
 # QNX_TARGET    IP of the QNX target (default: newest libvirt DHCP lease)
@@ -20,26 +23,32 @@ git ls-files -z --cached --others --exclude-standard \
     | tar --null --ignore-failed-read -T - -czf - \
     | "${SSH[@]}" "$VM" "rm -rf ~/$DIR && mkdir -p ~/$DIR && tar xzf - -C ~/$DIR"
 
-"${SSH[@]}" "$VM" "source ~/qnx800/qnxsdp-env.sh >/dev/null && make -C ~/$DIR test all"
+"${SSH[@]}" "$VM" "source ~/qnx800/qnxsdp-env.sh >/dev/null && make -s -C ~/$DIR test all"
 
-[ "${1:-}" = run ] || exit 0
-shift
-PROG=${1:?program to run}
-shift
+CMD=
+if [ "${1:-}" = sh ]; then
+    CMD=${2:?command to run on the target}
+fi
 
 # ssh joins its arguments into one remote command line, so quote each value
 # and never send an empty one (it would vanish and shift the rest).
-ARGS=
-[ $# -gt 0 ] && ARGS=$(printf '%q ' "$@")
-REMOTE="bash -s -- $(printf '%q ' "$PROG" "${QNX_TARGET:-auto}" "$ARGS")"
+REMOTE="bash -s -- $(printf '%q ' "${QNX_TARGET:-auto}" "${CMD:-none}")"
 "${SSH[@]}" "$VM" "$REMOTE" <<'EOF'
 set -euo pipefail
-prog=$1; target=$2; args=$3
+target=$1; cmd=$2
 if [ "$target" = auto ]; then
     target=$(sudo -n virsh net-dhcp-leases default | awk '/ipv4/ {print $5}' | cut -d/ -f1 | tail -1 || true)
 fi
-[ -n "$target" ] || { echo "no QNX target running (cd ~/qnxvm && mkqnximage --run=-h)"; exit 1; }
+if [ -z "$target" ]; then
+    echo "no QNX target running (cd ~/qnxvm && mkqnximage --run=-h); built but not deployed"
+    exit 1
+fi
 opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
-scp -q "${opts[@]}" ~/qnx-plc/build/gcc_ntox86_64/"$prog" root@"$target":/tmp/"$prog"
-ssh "${opts[@]}" root@"$target" "/tmp/$prog $args"
+ssh -n "${opts[@]}" root@"$target" \
+    'for p in plc-scan plc-iomgr plc-sim; do slay -f "$p" >/dev/null 2>&1 || true; done; mkdir -p /tmp/plc'
+scp -q "${opts[@]}" ~/qnx-plc/build/gcc_ntox86_64/plc-* ~/qnx-plc/tools/target/* root@"$target":/tmp/plc/
+ssh -n "${opts[@]}" root@"$target" 'chmod +x /tmp/plc/*'
+echo "deployed to $target:/tmp/plc"
+[ "$cmd" = none ] && exit 0
+ssh -n "${opts[@]}" root@"$target" "PATH=/tmp/plc:\$PATH; cd /tmp/plc; $cmd"
 EOF

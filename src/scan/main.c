@@ -6,9 +6,16 @@
  * logic, write outputs. Every wake-up is timestamped so the jitter of the
  * cycle is measured and reported while it runs.
  *
+ * I/O goes through the plc-iomgr resource manager (/dev/plc/io): one devctl
+ * message per scan hands over the outputs of the previous scan and brings
+ * back fresh inputs, like a cyclic fieldbus exchange. If this process dies or
+ * stalls, plc-iomgr drops the outputs to the safe state.
+ *
  * Usage: plc-scan [-p period_us] [-P priority] [-n scans] [-r report_s]
+ *                 [-i io_path|none]
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -21,6 +28,7 @@
 #include <sys/siginfo.h>
 
 #include "jitter.h"
+#include "plc_io.h"
 
 #define PULSE_CODE_SCAN (_PULSE_CODE_MINAVAIL + 1)
 
@@ -29,6 +37,7 @@ struct options {
     int priority;
     unsigned long scans;      /* 0 = run until SIGINT/SIGTERM */
     unsigned long report_s;
+    const char *io_path;      /* "none" = run without I/O */
 };
 
 static volatile sig_atomic_t g_stop;
@@ -49,11 +58,13 @@ static uint64_t now_ns(void)
 static void usage(const char *prog)
 {
     fprintf(stderr,
-            "usage: %s [-p period_us] [-P priority] [-n scans] [-r report_s]\n"
+            "usage: %s [-p period_us] [-P priority] [-n scans] [-r report_s]"
+            " [-i io_path|none]\n"
             "  -p  scan period in microseconds (default 10000)\n"
             "  -P  SCHED_FIFO priority of the scan thread (default 50)\n"
             "  -n  stop after this many scans (default 0 = run until Ctrl-C)\n"
-            "  -r  print jitter every N seconds (default 1)\n",
+            "  -r  print jitter every N seconds (default 1)\n"
+            "  -i  I/O device (default " PLC_IO_PATH ", or none)\n",
             prog);
 }
 
@@ -63,14 +74,16 @@ static int parse_options(int argc, char **argv, struct options *o)
     o->priority = 50;
     o->scans = 0;
     o->report_s = 1;
+    o->io_path = PLC_IO_PATH;
 
     int c;
-    while ((c = getopt(argc, argv, "p:P:n:r:h")) != -1) {
+    while ((c = getopt(argc, argv, "p:P:n:r:i:h")) != -1) {
         switch (c) {
         case 'p': o->period_us = strtoul(optarg, NULL, 10); break;
         case 'P': o->priority = atoi(optarg); break;
         case 'n': o->scans = strtoul(optarg, NULL, 10); break;
         case 'r': o->report_s = strtoul(optarg, NULL, 10); break;
+        case 'i': o->io_path = optarg; break;
         default:  usage(argv[0]); return -1;
         }
     }
@@ -82,10 +95,30 @@ static int parse_options(int argc, char **argv, struct options *o)
     return 0;
 }
 
-/* One PLC scan. The I/O image and the conveyor logic plug in here. */
-static void scan_once(unsigned long scan_no)
+/* The PLC program, run once per scan on the input image, producing the
+ * output image. Test logic for now: each output follows its input. The
+ * conveyor program replaces it. */
+static void scan_once(const plc_inputs_t *in, plc_outputs_t *out)
 {
-    (void)scan_no;
+    out->dq = in->di;
+}
+
+/* Open the I/O device and become its controller; -1 on failure. */
+static int io_open(const char *path)
+{
+    int fd = open(path, O_RDWR);
+    if (fd == -1) {
+        fprintf(stderr, "open %s: %s (is plc-iomgr running?)\n", path, strerror(errno));
+        return -1;
+    }
+    int rc = devctl(fd, PLC_DCMD_CLAIM, NULL, 0, NULL);
+    if (rc != EOK) {
+        fprintf(stderr, "claim %s: %s\n", path,
+                rc == EBUSY ? "another controller is running" : strerror(rc));
+        close(fd);
+        return -1;
+    }
+    return fd;
 }
 
 static void print_histogram(const jitter_stats_t *s)
@@ -126,6 +159,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "warning: SCHED_FIFO %d not set: %s\n", opt.priority, strerror(rc));
     }
 
+    int io_fd = -1;
+    if (strcmp(opt.io_path, "none") != 0) {
+        io_fd = io_open(opt.io_path);
+        if (io_fd == -1) {
+            return EXIT_FAILURE;
+        }
+    }
+
     int chid = ChannelCreate(_NTO_CHF_PRIVATE);
     if (chid == -1) {
         perror("ChannelCreate");
@@ -156,8 +197,8 @@ int main(int argc, char **argv)
     jitter_init(&window, (uint64_t)opt.period_us * 1000);
     jitter_init(&total, (uint64_t)opt.period_us * 1000);
 
-    printf("plc-scan: period %lu us, priority %d, %s\n", opt.period_us, opt.priority,
-           opt.scans ? "fixed scan count" : "Ctrl-C to stop");
+    printf("plc-scan: period %lu us, priority %d, I/O %s, %s\n", opt.period_us, opt.priority,
+           io_fd == -1 ? "none" : opt.io_path, opt.scans ? "fixed scan count" : "Ctrl-C to stop");
     fflush(stdout);
 
     if (timer_settime(timer, 0, &its, NULL) == -1) {
@@ -167,7 +208,13 @@ int main(int argc, char **argv)
 
     unsigned long scan_no = 0;
     uint64_t next_report = now_ns() + (uint64_t)opt.report_s * 1000000000ULL;
-    char line[160];
+    char line[200];
+    plc_xchg_t xchg;
+    plc_outputs_t outputs;
+    uint64_t io_max_ns = 0, io_sum_ns = 0, io_count = 0;
+    int exit_code = EXIT_SUCCESS;
+
+    memset(&outputs, 0, sizeof outputs);
 
     while (!g_stop && (opt.scans == 0 || scan_no < opt.scans)) {
         struct _pulse pulse;
@@ -193,10 +240,35 @@ int main(int argc, char **argv)
             jitter_add_missed(&window, (uint64_t)missed);
             jitter_add_missed(&total, (uint64_t)missed);
         }
-        scan_once(scan_no++);
+        /* Outputs of the last scan go out, fresh inputs come back. */
+        memset(&xchg, 0, sizeof xchg);
+        xchg.out = outputs;
+        if (io_fd != -1) {
+            uint64_t io_t0 = now_ns();
+            int rc_io = devctl(io_fd, PLC_DCMD_CTRL_EXCHANGE, &xchg, sizeof xchg, NULL);
+            uint64_t io_ns = now_ns() - io_t0;
+            if (rc_io != EOK) {
+                fprintf(stderr, "plc-scan: I/O exchange failed: %s%s\n", strerror(rc_io),
+                        rc_io == EPERM ? " (lost control, outputs are in the safe state)" : "");
+                exit_code = 3;
+                break;
+            }
+            io_sum_ns += io_ns;
+            io_count++;
+            if (io_ns > io_max_ns) {
+                io_max_ns = io_ns;
+            }
+        }
+        scan_once(&xchg.in, &outputs);
+        scan_no++;
 
         if (t >= next_report) {
-            jitter_format(&window, line, sizeof line);
+            int n = jitter_format(&window, line, sizeof line);
+            if (io_count && n > 0 && (size_t)n < sizeof line) {
+                snprintf(line + n, sizeof line - (size_t)n, " io_avg=%.1fus io_max=%.1fus",
+                         (double)io_sum_ns / (double)io_count / 1000.0, (double)io_max_ns / 1000.0);
+            }
+            io_max_ns = io_sum_ns = io_count = 0;
             printf("%s\n", line);
             fflush(stdout);
             jitter_reset(&window);
@@ -207,9 +279,12 @@ int main(int argc, char **argv)
     timer_delete(timer);
     ConnectDetach(coid);
     ChannelDestroy(chid);
+    if (io_fd != -1) {
+        close(io_fd);   /* plc-iomgr takes the outputs to the safe state */
+    }
 
     jitter_format(&total, line, sizeof line);
     printf("total: %s\n", line);
     print_histogram(&total);
-    return EXIT_SUCCESS;
+    return exit_code;
 }

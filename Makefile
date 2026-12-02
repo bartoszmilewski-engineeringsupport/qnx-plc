@@ -7,23 +7,30 @@ QCC    ?= qcc
 QARCH  ?= gcc_ntox86_64
 HOSTCC ?= cc
 
-CFLAGS := -O2 -g -Wall -Wextra -std=gnu11 -Isrc/common
+CFLAGS := -O2 -g -Wall -Wextra -std=gnu11 -Isrc/common -Itests
 QBUILD := build/$(QARCH)
 HBUILD := build/host
 
-COMMON := src/common/jitter.c
-HEADERS := src/common/jitter.h
+HEADERS := $(wildcard src/common/*.h)
+PROGS   := plc-scan plc-iomgr
+TESTS   := test_jitter test_io_image
 
-all: $(QBUILD)/plc-scan
+all: $(addprefix $(QBUILD)/,$(PROGS))
 
-$(QBUILD)/plc-scan: src/scan/main.c $(COMMON) $(HEADERS) | $(QBUILD)
-	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/scan/main.c $(COMMON) -lm
+$(QBUILD)/plc-scan: src/scan/main.c src/common/jitter.c $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/scan/main.c src/common/jitter.c -lm
 
-test: $(HBUILD)/test_jitter
-	./$(HBUILD)/test_jitter
+$(QBUILD)/plc-iomgr: src/iomgr/main.c src/common/io_image.c $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/iomgr/main.c src/common/io_image.c
 
-$(HBUILD)/test_jitter: tests/test_jitter.c $(COMMON) $(HEADERS) | $(HBUILD)
-	$(HOSTCC) $(CFLAGS) -o $@ tests/test_jitter.c $(COMMON) -lm
+test: $(addprefix $(HBUILD)/,$(TESTS))
+	@for t in $^; do ./$$t || exit 1; done
+
+$(HBUILD)/test_jitter: tests/test_jitter.c src/common/jitter.c $(HEADERS) tests/check.h | $(HBUILD)
+	$(HOSTCC) $(CFLAGS) -o $@ tests/test_jitter.c src/common/jitter.c -lm
+
+$(HBUILD)/test_io_image: tests/test_io_image.c src/common/io_image.c $(HEADERS) tests/check.h | $(HBUILD)
+	$(HOSTCC) $(CFLAGS) -o $@ tests/test_io_image.c src/common/io_image.c
 
 $(QBUILD) $(HBUILD):
 	mkdir -p $@
