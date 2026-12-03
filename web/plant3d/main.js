@@ -17,9 +17,17 @@ const C1_END = 3.0, C2_START = 3.16, C2_END = 4.46;
 const TOTE_LEN = 0.4;
 const TOTE_GAP = 0.45;   // tote length 0.4 m plus a 5 cm gap
 const ROLL_SPEED = 0.4, ROLL_ACC = 1.0;           // waiting totes on the infeed rollers: m/s, m/s2
-// a belt tote closes a gap to the sim's x in about 3 x BLEND_T, at most
-// BLEND_MAX (m/s) faster or slower than the belt
+// A tote coming off the infeed closes the gap to the sim's x in about
+// 3 x BLEND_T, at most BLEND_MAX (m/s) faster or slower than the belt.
 const BLEND_T = 0.1, BLEND_MAX = 0.3;
+// A tote on the belt moves with the belt; small errors against the sim are
+// trimmed over about TRIM_T, by at most TRIM_FRAC of the belt speed plus
+// TRIM_MIN (m/s), so it never visibly slides over the belt.
+const TRIM_T = 0.5, TRIM_FRAC = 0.08, TRIM_MIN = 0.004;
+// The page's estimate of the sim clock lets this much drift a second, so it
+// follows a sim clock running up to 1 % slow (a loaded target) but keeps the
+// least-delayed sample; each poll (every ~0.15 s) lifts it again.
+const CLOCK_DRIFT = 0.01;
 const GATE_TIME = 0.15;                           // the stopper rises or drops in this time
 const FADE_FROM = C2_END - 0.1, FADE_TO = C2_END + 0.35;   // delivered totes fade out off the end of C2
 const PULLEY_R = 0.0495;
@@ -324,6 +332,10 @@ const totes = new Map();       // key -> { obj, x }
 const leaving = [];            // delivered totes running out on C2
 const queued = [];
 let simPid = 0, lastT = -1, lastQueue = -1, state = null;
+// sim time minus page time (s), from the poll that arrived fastest: the
+// sim's x is then extrapolated by the sim time since it was read, not by a
+// network delay that differs from poll to poll
+let simOff = null;
 let gateLift = GATE_LIFT;
 
 function newTote() {
@@ -395,9 +407,14 @@ function syncTotes(sim) {
     totes.clear();
     simPid = sim.ok ? sim.pid : 0;
     snap = true;
+    simOff = null;
   }
   lastT = sim.ok ? sim.t : -1;
   const now = performance.now();
+  if (sim.ok && Number.isFinite(sim.t)) {
+    const off = sim.t - now / 1000;
+    if (simOff === null || off > simOff) simOff = off;
+  }
   const seen = new Set();
   if (sim.ok) {
     sim.totes.forEach((front, i) => {
@@ -420,6 +437,7 @@ function syncTotes(sim) {
       }
       t.target = front;
       t.at = now;
+      t.simT = Number.isFinite(sim.t) ? sim.t : null;
     });
   }
   totes.forEach((t, key) => {
@@ -522,15 +540,30 @@ function frame() {
     // stays behind the stopper until the stopper is fully down.
     // Totes keep TOTE_GAP to the one ahead (the map runs front to back).
     const now = performance.now();
+    if (simOff !== null) simOff -= CLOCK_DRIFT * dt;
+    const simNow = simOff !== null ? now / 1000 + simOff : null;
+    // the end stop holds a tote that has not started across while C2 is not
+    // running or the area after it is busy (as in the simulator)
+    const held = !(c2speed > 0.05 && ok && bit(io.di, 6));
     let beltAhead = Infinity;
     totes.forEach((t) => {
       const behind = t.x <= queueFront + 1e-4;
-      const goal = t.target + speed * Math.min((now - t.at) / 1000, 0.3);
+      // a tote that has started across to C2 is carried by the faster belt
+      // (as in the simulator)
+      const v = t.target > C1_END ? Math.max(speed, c2speed) : speed;
+      const since = simNow !== null && t.simT !== null ? simNow - t.simT : (now - t.at) / 1000;
+      const goal = t.target + v * Math.max(0, Math.min(since, 0.3));
       const err = goal - t.x;
       // far behind (the page was hidden): no long chase; but a tote coming in
       // off the infeed always rolls
       if (Math.abs(err) > 0.5 && !t.entering) t.x = goal;
-      else t.x += (speed + Math.max(-BLEND_MAX, Math.min(BLEND_MAX, err / BLEND_T))) * dt;
+      else if (t.entering) t.x += (v + Math.max(-BLEND_MAX, Math.min(BLEND_MAX, err / BLEND_T))) * dt;
+      else {
+        // no trim on a stopped belt: a tote never creeps over it
+        const trim = Math.abs(v) < 0.01 ? 0 : TRIM_FRAC * Math.abs(v) + TRIM_MIN;
+        t.x += (v + Math.max(-trim, Math.min(trim, err / TRIM_T))) * dt;
+      }
+      if (held && t.target <= C1_END) t.x = Math.min(t.x, C1_END);
       if (behind && gateLift > 0) t.x = Math.min(t.x, queueFront);
       t.x = Math.min(t.x, beltAhead - TOTE_GAP);
       beltAhead = t.x;

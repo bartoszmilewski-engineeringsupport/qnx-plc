@@ -102,7 +102,7 @@ static void usage(const char *prog)
             "  -P  priority of the step pulse (default 40)\n"
             "  -r  print the belt every N ms (default 1000)\n"
             "  -i  I/O device (default " PLC_IO_PATH ")\n"
-            "  -a  a tote arrives at the infeed every N s (default 2)\n"
+            "  -a  a tote arrives at the infeed every N s (default 1.5)\n"
             "  -R  downstream ready for N s ... (default 8)\n"
             "  -B  ... then busy for N s; 0 = always ready (default 3)\n",
             prog);

@@ -18,6 +18,7 @@ typedef struct {
     uint32_t       press;            /* DI bits forced to 1 (buttons pressed) */
     uint32_t       open;             /* DI bits forced to 0 (NC contacts opened) */
     int            io_down;          /* field I/O not alive: status without FIELD_OK */
+    int            no_speed;         /* belt speed reading AI0 stuck at 0 */
     int            release_into_blocked_eye;
     int            red_on_scans, red_off_scans;
 } loop_t;
@@ -42,6 +43,9 @@ static void loop_run(loop_t *l, double seconds)
         sim_inputs(&l->sim, &l->in);
         l->in.di = (l->in.di | l->press) & ~l->open;
         l->in.status = l->io_down ? 0 : PLC_STATUS_FIELD_OK;
+        if (l->no_speed) {
+            l->in.ai[AI_BELT_SPEED_MMS] = 0;
+        }
         conv_scan(&l->prog, &l->in, &l->out, STEP_MS);
         if ((l->out.dq & PLC_BIT(DQ_INFEED_RELEASE)) && (l->in.di & PLC_BIT(DI_PE_INFEED))) {
             l->release_into_blocked_eye++;
@@ -80,7 +84,7 @@ static void test_stopped_after_power_up(void)
     CHECK(!out_on(&l, DQ_INFEED_RELEASE));
     CHECK(!out_on(&l, DQ_LAMP_RUN));
     CHECK(!out_on(&l, DQ_LAMP_FAULT));
-    CHECK(l.sim.queue == 2);
+    CHECK(l.sim.queue == 3);             /* one every 1.5 s */
 }
 
 static void test_start_runs_the_line(void)
@@ -94,9 +98,70 @@ static void test_start_runs_the_line(void)
     loop_run(&l, 60.0);
     CHECK(l.prog.state == CONV_RUNNING);
     CHECK(l.prog.fault == CONV_FAULT_NONE);
-    CHECK(l.sim.delivered >= 20);        /* one tote arrives every 2 s */
+    CHECK(l.sim.delivered >= 30);        /* one released every 1.6 s */
     CHECK(l.release_into_blocked_eye == 0);
     CHECK(l.out.aq[AQ_STATE] == CONV_RUNNING);
+}
+
+/* Tote fronts on the belt are pitch apart, within tol. The lead tote is
+ * left out when it may be held at the end stop while the belt slows. */
+static int even_pitch(const loop_t *l, int from, double pitch, double tol)
+{
+    if (l->sim.n < from + 3) {
+        return 0;
+    }
+    for (int i = from; i + 1 < l->sim.n; i++) {
+        double d = l->sim.tote[i] - l->sim.tote[i + 1];
+        if (d < pitch - tol || d > pitch + tol) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void test_even_pitch(void)
+{
+    loop_t l;
+    loop_init(&l, 8, 0);                 /* downstream always ready */
+    press_start(&l);
+    int ok = 1;
+    for (int i = 0; i < 40; i++) {       /* 40 s, checked every second */
+        loop_run(&l, 1.0);
+        if (i >= 10) {                   /* once the belt holds four totes */
+            ok = ok && even_pitch(&l, 1, 0.805, 0.01);   /* 10 ms scan: +5 mm */
+        }
+    }
+    CHECK(ok);
+}
+
+static void test_even_pitch_through_pauses(void)
+{
+    loop_t l;
+    loop_init(&l, 8, 3);                 /* the area after C2 is busy 3 s in 11 */
+    press_start(&l);
+    int ok = 1, paused = 0;
+    for (int i = 0; i < 100; i++) {      /* 50 s, checked every 0.5 s */
+        loop_run(&l, 0.5);
+        paused += !out_on(&l, DQ_MOTOR_RUN);
+        if (i >= 20) {
+            ok = ok && even_pitch(&l, 1, 0.805, 0.01);
+        }
+    }
+    CHECK(paused > 0);                   /* the belt did pause */
+    CHECK(ok);
+    CHECK(l.prog.state == CONV_RUNNING);
+}
+
+static void test_stuck_speed_reading_still_releases(void)
+{
+    loop_t l;
+    loop_init(&l, 8, 0);
+    l.no_speed = 1;                      /* AI0 reads 0, M1 feedback is fine */
+    press_start(&l);
+    loop_run(&l, 60.0);
+    CHECK(l.prog.state == CONV_RUNNING);
+    CHECK(l.sim.delivered >= 4);         /* one per jam_ms (8 s) at worst */
+    CHECK(l.release_into_blocked_eye == 0);
 }
 
 static void test_stop_button(void)
@@ -420,6 +485,9 @@ int main(void)
 {
     test_stopped_after_power_up();
     test_start_runs_the_line();
+    test_even_pitch();
+    test_even_pitch_through_pauses();
+    test_stuck_speed_reading_still_releases();
     test_stop_button();
     test_estop_faults_and_needs_reset();
     test_busy_downstream_pauses_belt_without_jam();

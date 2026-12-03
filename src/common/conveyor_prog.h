@@ -8,7 +8,9 @@
  *   C1 pauses while a tote waits at the outfeed eye and the area after C2
  *   is busy, and runs on when it is ready.
  *   Totes are released from the infeed while the belt runs and the infeed
- *   eye is clear.
+ *   eye is clear, at an even pitch: the next one goes once the belt
+ *   (measured speed, AI0) has carried the last one release_mm past the
+ *   infeed eye. A pause holds the count, so the gaps stay even.
  *   Faults stop the line and latch: e-stop, no feedback from M1 or M2, a jam
  *   (a photo-eye blocked too long while the belt runs). A start press
  *   acknowledges a fault (for the e-stop, only once it is released) and
@@ -55,6 +57,8 @@ enum {
 typedef struct {
     uint32_t motor_fb_ms;     /* feedback must appear within this after the motor is commanded */
     uint32_t jam_ms;          /* an eye blocked this long with the belt running is a jam */
+    uint32_t release_mm;      /* belt travel after the infeed eye sees a tote before the
+                                 next is released: pitch = eye position + this */
 } conv_params_t;
 
 typedef struct {
@@ -69,6 +73,9 @@ typedef struct {
     uint32_t      clock_ms;        /* for lamp flashing */
     int           motor_cmd;       /* last scan's M1 command */
     int           motor2_cmd;      /* last scan's M2 command */
+    uint32_t      travel_um;       /* belt travel since the infeed eye last saw a tote */
+    int           prev_pe_in;      /* for the infeed eye's edge */
+    uint32_t      gap_wait_ms;     /* belt running, eye clear, gap not yet counted */
 } conv_prog_t;
 
 void conv_default_params(conv_params_t *p);

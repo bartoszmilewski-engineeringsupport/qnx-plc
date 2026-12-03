@@ -17,7 +17,10 @@ void sim_default_params(sim_params_t *p)
     p->decel = 4.0;
     p->pe_infeed = 0.3;
     p->pe_outfeed = 2.9;
-    p->arrival_s = 2.0;
+    /* A little faster than the PLC releases them (0.8 m pitch at 0.5 m/s,
+     * one every 1.6 s), so a tote is always waiting and the gaps are even;
+     * the upstream holds the rest once the queue is full. */
+    p->arrival_s = 1.5;
     p->queue_max = 5;
     p->c2_speed = 0.6;   /* a little faster than C1, so totes leave with a gap */
     p->ds_ready_s = 8.0;

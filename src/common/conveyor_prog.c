@@ -13,6 +13,9 @@ void conv_default_params(conv_params_t *p)
      * longest such train: a full 3 m belt plus a tote at the infeed, at
      * 0.5 m/s, about 6.6 s. */
     p->jam_ms = 8000;
+    /* The infeed eye is 0.3 m in: a pitch of 0.8 m, a 0.4 m gap between
+     * 0.4 m totes. */
+    p->release_mm = 500;
 }
 
 void conv_init(conv_prog_t *c, const conv_params_t *p)
@@ -24,6 +27,7 @@ void conv_init(conv_prog_t *c, const conv_params_t *p)
     /* Treat start as held at power-up, so a button stuck on (or forced on)
      * before the program starts does not start the line. */
     c->prev_start = 1;
+    c->travel_um = p->release_mm * 1000u;   /* the first tote may go at once */
 }
 
 const char *conv_state_name(conv_state_t s)
@@ -184,8 +188,41 @@ void conv_scan(conv_prog_t *c, const plc_inputs_t *in, plc_outputs_t *out, uint3
     c->motor_cmd = motor;
     c->motor2_cmd = motor2;
 
-    /* Release the next tote while the belt moves and the infeed eye is clear. */
-    int release = moving && !pe_in;
+    /* Gap control: count belt travel from the moment the infeed eye sees a
+     * tote's front; release the next one once the belt has carried it
+     * release_mm on. The count follows the measured speed, so it includes
+     * the belt coasting to a stop and holds through a pause: the pitch
+     * stays even. It saturates, so it never wraps. */
+    uint32_t need_um = c->p.release_mm * 1000u;
+    int v_mms = in->ai[AI_BELT_SPEED_MMS];
+    if (!io_ok) {
+        /* Stale inputs: no edge from them. Whatever passed the eye
+         * meanwhile is unknown, so wait for a full gap again. */
+        c->travel_um = 0;
+        c->gap_wait_ms = 0;
+    } else {
+        if (pe_in && !c->prev_pe_in) {
+            c->travel_um = 0;
+            c->gap_wait_ms = 0;
+        } else if (v_mms > 0 && c->travel_um < need_um) {
+            uint32_t d = (uint32_t)v_mms * dt_ms;     /* mm/s x ms = um */
+            c->travel_um = need_um - c->travel_um > d ? c->travel_um + d : need_um;
+        }
+        c->prev_pe_in = pe_in;
+    }
+    /* A speed reading stuck at 0 while M1 reports running would hold the
+     * infeed for good: after jam_ms of belt running without the gap, fall
+     * back to releasing on a clear eye (uneven gaps, but the line flows). */
+    if (moving && !pe_in && c->travel_um < need_um) {
+        c->gap_wait_ms += dt_ms;
+        if (c->gap_wait_ms > c->p.jam_ms) {
+            c->travel_um = need_um;
+        }
+    }
+
+    /* Release the next tote while the belt moves, the infeed eye is clear
+     * and the last tote is far enough on. */
+    int release = moving && !pe_in && c->travel_um >= need_um;
 
     int red = 0;
     if (c->state == CONV_FAULT) {

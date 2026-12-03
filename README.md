@@ -60,7 +60,9 @@ The three results in one place:
     C1 stops at once and no tote is pushed onto a belt that does not move;
   - the belt pauses while a tote waits at the outfeed eye and the area
     after C2 is busy, and totes are released from the infeed only while
-    the belt moves and the infeed eye is clear;
+    the belt moves and the infeed eye is clear, at an even 0.8 m pitch
+    (gap control: the next tote goes once the belt, by its measured speed,
+    has carried the last one 0.5 m past the infeed eye);
   - faults latch and stop the line: e-stop, no feedback from M1 or M2
     within 1 s, a jam (an eye blocked for 8 s of belt running), and field
     I/O lost. A start press acknowledges, the next one starts;
@@ -372,7 +374,7 @@ above the scan's priority, or plc-scan will not start.
 
 `plc-sim` options: `-p` step in µs (default 10000), `-P` priority (default
 40), `-r` print the belt every N ms (default 1000), `-a` a tote arrives every
-N s (default 2), `-R`/`-B` ready/busy cycle of the area after C2 in s (default 8/3,
+N s (default 1.5), `-R`/`-B` ready/busy cycle of the area after C2 in s (default 8/3,
 `-B 0` = always ready).
 
 From a workstation that reaches the build VM over SSH,
