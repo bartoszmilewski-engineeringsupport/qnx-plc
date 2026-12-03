@@ -29,7 +29,11 @@
  * If plc-super itself dies, the children keep running (the line is not
  * stopped by losing its supervisor); only the restarts are gone.
  *
- * Usage: plc-super [-P priority] [-o log_dir] 'command' ...
+ * With -S each PLC program runs as its own security type and user
+ * (plc_access.h): least privilege, so one compromised process cannot drive
+ * the outputs or kill the others.
+ *
+ * Usage: plc-super [-S] [-P priority] [-o log_dir] 'command' ...
  *   e.g. plc-super -o /tmp/plc 'plc-iomgr' 'plc-sim -r 500' 'plc-scan -r 5'
  */
 #include <errno.h>
@@ -50,6 +54,9 @@
 #include <sys/siginfo.h>
 #include <sys/wait.h>
 
+#include <secpol/secpol.h>
+
+#include "plc_access.h"
 #include "plc_io.h"
 #include "supervise.h"
 
@@ -77,6 +84,7 @@ static child_t  g_child[MAX_CHILDREN];
 static int      g_nchild;
 static uint64_t g_t0_ms;
 static const char *g_log_dir;
+static int      g_separate;      /* -S: each child as its own type and user */
 static int      g_io_up;         /* plc-iomgr answered the last status request */
 static pid_t    g_ctrl_pid;      /* child that holds the I/O claim */
 static uint64_t g_ctrl_lost_ms;  /* when the controller was lost, 0 = not lost */
@@ -120,7 +128,8 @@ static child_t *find_child(pid_t pid)
 static void usage(const char *prog)
 {
     fprintf(stderr,
-            "usage: %s [-P priority] [-o log_dir] 'command' ...\n"
+            "usage: %s [-S] [-P priority] [-o log_dir] 'command' ...\n"
+            "  -S  separate: start each PLC program as its own security type and user\n"
             "  -P  SCHED_FIFO priority (default 55; keep it above plc-scan's)\n"
             "  -o  send each child's output to log_dir/<name>.log (default: inherit)\n"
             "  The first command is the I/O manager; the others start once it answers.\n",
@@ -155,16 +164,61 @@ static pid_t spawn_child(child_t *c)
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSCHEDULER |
                                     POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETPGROUP);
 
+    /* Separated (-S): the child's own security type and user, so the policy
+     * and plc-iomgr can tell the processes apart (plc_access.h). Without a
+     * policy the type part does nothing. */
+    int rc = 0;
+    const plc_ident_t *id = g_separate ? plc_ident(c->name) : NULL;
+    if (g_separate && id == NULL) {
+        /* Fail closed: an unknown program would run as root. main() checks
+         * this at start-up, so it cannot happen here. */
+        logf_("%s: no identity in plc_access.c", c->name);
+        rc = EPERM;
+    }
+    if (id != NULL) {
+        if (secpol_posix_spawnattr_settypeid(NULL, &attr, id->type, SECPOL_TYPE_NAME) == -1) {
+            logf_("%s: no security type %s: %s", c->name, id->type, strerror(errno));
+            rc = EPERM;
+        }
+        if (id->uid != 0) {
+            /* posix_spawnattr_* return the error number. If any fails the
+             * child would run as root, so it does not start at all. */
+            uint32_t xflags = 0;
+            int e = posix_spawnattr_getxflags(&attr, &xflags);
+            if (e == 0) {
+                e = posix_spawnattr_setcred(&attr, (uid_t)id->uid, (gid_t)id->gid);
+            }
+            if (e == 0) {
+                e = posix_spawnattr_setxflags(&attr, xflags | POSIX_SPAWN_SETCRED);
+            }
+            if (e != 0) {
+                logf_("%s: cannot run it as %d:%d: %s", c->name, id->uid, id->gid, strerror(e));
+                rc = e;
+            }
+        }
+    }
+
+    /* The log is opened here, as root, so a child running as its own user
+     * can still write to it. */
+    int log_fd = -1;
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     if (g_log_dir != NULL) {
         char path[256];
         snprintf(path, sizeof path, "%s/%s.log", g_log_dir, c->name);
-        posix_spawn_file_actions_addopen(&fa, 1, path, O_WRONLY | O_CREAT | O_APPEND, 0644);
-        posix_spawn_file_actions_adddup2(&fa, 1, 2);
+        log_fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (log_fd != -1) {
+            posix_spawn_file_actions_adddup2(&fa, log_fd, 1);
+            posix_spawn_file_actions_adddup2(&fa, log_fd, 2);
+        }
     }
 
     pid_t pid = 0;
-    int rc = posix_spawnp(&pid, c->argv[0], &fa, &attr, c->argv, environ);
+    if (rc == 0) {
+        rc = posix_spawnp(&pid, c->argv[0], &fa, &attr, c->argv, environ);
+    }
+    if (log_fd != -1) {
+        close(log_fd);
+    }
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&attr);
     if (rc != 0) {
@@ -401,8 +455,9 @@ int main(int argc, char **argv)
 {
     int priority = 55;
     int c;
-    while ((c = getopt(argc, argv, "P:o:h")) != -1) {
+    while ((c = getopt(argc, argv, "SP:o:h")) != -1) {
         switch (c) {
+        case 'S': g_separate = 1; break;
         case 'P': priority = atoi(optarg); break;
         case 'o': g_log_dir = optarg; break;
         default:  usage(argv[0]); return EXIT_FAILURE;
@@ -430,6 +485,10 @@ int main(int argc, char **argv)
         }
         const char *slash = strrchr(ch->argv[0], '/');
         ch->name = slash ? slash + 1 : ch->argv[0];
+        if (g_separate && plc_ident(ch->name) == NULL) {
+            fprintf(stderr, "-S: %s has no type and user in plc_access.c; it would run as root\n", ch->name);
+            return EXIT_FAILURE;
+        }
         ch->needs_io = g_nchild > 0;
         sv_init(&ch->sv, &policy);
         g_nchild++;

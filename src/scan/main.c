@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include <sys/neutrino.h>
 #include <sys/siginfo.h>
+#include <sys/trace.h>
 
 #include "jitter.h"
 #include "conveyor_prog.h"
@@ -36,6 +37,13 @@
 #include "plc_shm.h"
 
 #define PULSE_CODE_SCAN (_PULSE_CODE_MINAVAIL + 1)
+
+/* User events in a kernel trace (tracelogger), two numbers each:
+ *   SCAN_START  scan number, wake-up deviation from the period in ns (signed)
+ *   SCAN_END    scan number, time from wake-up to the end of the scan in ns
+ * tools/trace-report.py reads them. */
+#define PLC_TRACE_SCAN_START (_NTO_TRACE_USERFIRST + 0)
+#define PLC_TRACE_SCAN_END   (_NTO_TRACE_USERFIRST + 1)
 
 struct options {
     unsigned long period_us;
@@ -176,6 +184,7 @@ static plc_scan_shm_t *shm_open_scan(const struct options *o)
     shm->period_us = (uint32_t)o->period_us;
     shm->priority = o->priority;
     shm->report_s = (uint32_t)o->report_s;
+    shm->first_scan_ms = 0;
     memset(&shm->window, 0, sizeof shm->window);
     shm->scans = 0;
     memset(shm->ring, 0, sizeof shm->ring);   /* touch every page now, not in the loop */
@@ -311,7 +320,9 @@ int main(int argc, char **argv)
     unsigned long us_carry = 0;
 
     memset(&outputs, 0, sizeof outputs);
-    plc_scan_shm_t *shm = shm_open_scan(&opt);
+    /* Only the controller feeds the HMI: a measuring run without I/O (load
+     * tests) must not overwrite its timing. */
+    plc_scan_shm_t *shm = io_fd != -1 ? shm_open_scan(&opt) : NULL;
     uint64_t prev_t = 0;
 
     while (!g_stop && (opt.scans == 0 || scan_no < opt.scans)) {
@@ -336,10 +347,14 @@ int main(int argc, char **argv)
         uint64_t t = now_ns();
         jitter_sample(&window, t);
         jitter_sample(&total, t);
+        int32_t dev_ns = prev_t ? clamp_i32((int64_t)(t - prev_t) - (int64_t)opt.period_us * 1000) : 0;
         if (shm != NULL && prev_t != 0) {
-            plc_shm_ring_push(shm, clamp_i32((int64_t)(t - prev_t) - (int64_t)opt.period_us * 1000));
+            plc_shm_ring_push(shm, dev_ns);
         }
         prev_t = t;
+        /* Kernel trace marker (seen only while tracelogger runs): this
+         * scan's number and how far its wake-up was from the period. */
+        trace_logi(PLC_TRACE_SCAN_START, (unsigned)scan_no, (unsigned)dev_ns);
 
         /* Expiries that fired while this pulse was still pending were folded
          * into it: those scan slots are lost. */
@@ -373,7 +388,19 @@ int main(int argc, char **argv)
         us_carry += (unsigned long)opt.period_us * (1ul + (missed > 0 ? (unsigned long)missed : 0ul));
         scan_once(&xchg.in, &outputs, (uint32_t)(us_carry / 1000));
         us_carry %= 1000;
+        trace_logi(PLC_TRACE_SCAN_END, (unsigned)scan_no, (unsigned)(now_ns() - t));
         scan_no++;
+        if (scan_no == 1) {
+            /* CLOCK_MONOTONIC counts from boot: at power-on this is the time
+             * from the kernel starting to the PLC controlling the outputs. */
+            printf("plc-scan: first scan %.3f s after boot\n", (double)t / 1e9);
+            fflush(stdout);
+            if (shm != NULL) {
+                plc_shm_write_begin(&shm->seq);
+                shm->first_scan_ms = (uint32_t)(t / 1000000u);
+                plc_shm_write_end(&shm->seq);
+            }
+        }
 
         if (t >= next_report) {
             int n = jitter_format(&window, line, sizeof line);

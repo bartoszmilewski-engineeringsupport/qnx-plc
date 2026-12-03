@@ -65,6 +65,20 @@ static int host_ok(const char *req)
     return 1;
 }
 
+/* The only files served, each under the page directory (-d). A table, not
+ * a path from the request, so no request can read anything else. */
+static const struct {
+    const char *url, *file, *type;
+    int cacheable;
+} g_files[] = {
+    { "/",                 "hmi.html",          "text/html; charset=utf-8", 0 },
+    { "/index.html",       "hmi.html",          "text/html; charset=utf-8", 0 },
+    { "/hmi.html",         "hmi.html",          "text/html; charset=utf-8", 0 },
+    { "/plant3d.html",     "plant3d.html",      "text/html; charset=utf-8", 0 },
+    { "/hmi/plant3d.js",   "hmi/plant3d.js",    "text/javascript",          1 },
+    { "/hmi/conveyor.glb", "hmi/conveyor.glb",  "model/gltf-binary",        1 },
+};
+
 void hmi_parse_request(const char *req, hmi_request_t *r)
 {
     memset(r, 0, sizeof *r);
@@ -86,9 +100,16 @@ void hmi_parse_request(const char *req, hmi_request_t *r)
         *query++ = '\0';
     }
 
-    if (strcmp(target, "/") == 0 || strcmp(target, "/index.html") == 0) {
-        r->route = get ? HMI_PAGE : HMI_METHOD;
-    } else if (strcmp(target, "/api/state") == 0) {
+    for (size_t i = 0; i < sizeof g_files / sizeof g_files[0]; i++) {
+        if (strcmp(target, g_files[i].url) == 0) {
+            r->route = get ? HMI_PAGE : HMI_METHOD;
+            r->file = g_files[i].file;
+            r->type = g_files[i].type;
+            r->cacheable = g_files[i].cacheable;
+            return;
+        }
+    }
+    if (strcmp(target, "/api/state") == 0) {
         r->route = get ? HMI_STATE : HMI_METHOD;
     } else if (strcmp(target, "/api/jitter") == 0) {
         r->route = get ? HMI_JITTER : HMI_METHOD;
@@ -229,10 +250,11 @@ static void put_scan(out_t *o, const hmi_view_t *v)
     }
     const plc_scan_shm_t *s = &v->scan;
     const plc_jitter_summary_t *w = &s->window;
-    put(o, ",\"scan\":{\"ok\":true,\"pid\":%d,\"period_us\":%u,\"priority\":%d,\"scans\":%llu,"
+    put(o, ",\"scan\":{\"ok\":true,\"pid\":%d,\"period_us\":%u,\"priority\":%d,\"first_scan_s\":%.3f,\"scans\":%llu,"
            "\"window\":{\"s\":%u,\"scans\":%u,\"min_us\":%.1f,\"max_us\":%.1f,\"mean_us\":%.1f,"
            "\"sd_us\":%.1f,\"late\":%u,\"missed\":%u,\"io_avg_us\":%.1f,\"io_max_us\":%.1f}}",
-        (int)s->pid, (unsigned)s->period_us, (int)s->priority, (unsigned long long)s->scans,
+        (int)s->pid, (unsigned)s->period_us, (int)s->priority, s->first_scan_ms / 1000.0,
+        (unsigned long long)s->scans,
         (unsigned)s->report_s, (unsigned)w->scans, w->min_ns / 1000.0, w->max_ns / 1000.0,
         w->mean_ns / 1000.0, w->sd_ns / 1000.0, (unsigned)w->late, (unsigned)w->missed,
         w->io_avg_ns / 1000.0, w->io_max_ns / 1000.0);
@@ -245,7 +267,7 @@ int hmi_state_json(const hmi_view_t *v, char *buf, size_t len)
     put_io(&o, v);
     put_sim(&o, v);
     put_scan(&o, v);
-    put(&o, "}");
+    put(&o, ",\"uptime_s\":%.3f}", v->uptime_ms / 1000.0);
     return o.full ? -1 : (int)o.used;
 }
 

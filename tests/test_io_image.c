@@ -367,6 +367,14 @@ static void test_timed_force_ends_by_itself(void)
     io_image_check(&img, 1000 * MS);
     CHECK(img.force_mask == 0x2);
 
+    /* A press cannot override or end a plain (maintenance) force: plc-modbus
+     * may press buttons but not release forces (plc_access.h). */
+    CHECK(io_image_command(&img, "force di 1 on for 100", 1000 * MS) == EBUSY);
+    io_image_check(&img, 2000 * MS);
+    CHECK(img.force_mask == 0x2);
+    CHECK((img.force_val & 0x2) == 0);
+    CHECK(img.force_until[1] == 0);
+
     CHECK(io_image_command(&img, "force di 0 on for 0", 0) == EINVAL);
     CHECK(io_image_command(&img, "force di 0 on for 60001", 0) == EINVAL);
     CHECK(io_image_command(&img, "force di 0 on for 5x", 0) == EINVAL);

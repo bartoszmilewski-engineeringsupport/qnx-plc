@@ -1,0 +1,29 @@
+QNX-PLC load test, 2026-12-02 21:58 UTC, target 192.168.122.125, 10 s per phase
+load.sh: 2 CPUs, 10 s per phase
+idle, priority FIFO 50: scans=999 min=-130.6us max=136.4us mean=0.0us sd=50.9us late=0 missed=0
+idle, priority 10     : scans=999 min=-159.6us max=237.7us mean=0.2us sd=47.9us late=0 missed=0
+plc-load: pid 1626140, 8 threads spinning at priority 10 for 40 s
+load, priority FIFO 50: scans=999 min=-797.3us max=812.0us mean=-0.0us sd=38.7us late=0 missed=0
+load, priority 10     : scans=999 min=-9999.3us max=11935.1us mean=-1.0us sd=9990.0us late=166 missed=0
+trace, priority FIFO 50: scans=999 min=-610.5us max=618.0us mean=0.0us sd=29.4us late=0 missed=0
+trace, priority 10     : scans=999 min=-9999.3us max=16006.9us mean=-0.0us sd=10000.1us late=151 missed=0
+load.sh: trace in /tmp/load.kev (1926200 bytes)
+floods: 24 s, HTTP 12241 requests (510/s), Modbus 41061 requests (1711/s), 4 clients each, 82 errors
+controller (plc-scan with I/O, FIFO 50), whole test: 3413 scans, interval deviation -137.3 .. +174.2 us, late (> 1 ms): 0
+
+trace: 2.00 s, 31 processes
+
+plc-scan pid 401435, priority 50:
+  wakes 400; ready->running avg 3.4 us, 99% 21.1 us, max 42.4 us
+  took the CPU from: plc-iomgr 200x, plc-load 192x, plc-super 7x, devb-eide 1x
+  markers: wake-up deviation -44.4 .. +44.5 us, scan time max 37.2 us (200 scans)
+
+plc-scan pid 1687581, priority 50:
+  wakes 200; ready->running avg 6.0 us, 99% 28.0 us, max 30.9 us
+  took the CPU from: plc-load 197x, plc-super 3x
+  markers: wake-up deviation -32.3 .. +21.6 us, scan time max 32.2 us (200 scans)
+
+plc-scan pid 1687582, priority 10:
+  wakes 106; ready->running avg 12107.7 us, 99% 14055.5 us, max 18009.1 us
+  took the CPU from: plc-load 82x, io-sock 13x, tracelogger 7x, plc-iomgr 2x, an idle CPU 1x, plc-super 1x
+  markers: wake-up deviation -9998.6 .. +16006.9 us, scan time max 33.1 us (202 scans)

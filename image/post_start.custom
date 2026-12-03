@@ -1,0 +1,17 @@
+# QNX-PLC: start the soft PLC at the end of boot (post_startup.sh).
+# plc-super starts plc-iomgr first, then the controller, the plant simulator,
+# the web HMI (port 8080) and Modbus TCP (port 502), and restarts any that die.
+# The line comes up STOPPED: a machine must not start by itself at power-on
+# (IEC 60204-1), so an operator presses START.
+# With a security policy (mkqnximage --secpol), plc-super runs as plc_super_t
+# and starts each program as its own type and user (-S); plc-iomgr and
+# plc-modbus start as root to attach /dev/plc/io and bind port 502, then drop
+# to their users (-U).
+# Logs: /data/plc/*.log; see them with: tail /data/plc/plc-scan.log
+mkdir -p /data/plc
+echo "QNX-PLC: starting the soft PLC (HMI on port 8080, Modbus TCP on port 502)"
+#if ! defined(OPT_SECPOL_no)
+PATH=/system/bin:$PATH on -T plc_super_t plc-super -S -o /data/plc 'plc-iomgr -U 600:600' 'plc-sim -r 60000' 'plc-scan -r 60' 'plc-hmi -d /system/share/plc' 'plc-modbus -U 604:604' </dev/null >/data/plc/super.log 2>&1 &
+#else
+PATH=/system/bin:$PATH plc-super -o /data/plc plc-iomgr 'plc-sim -r 60000' 'plc-scan -r 60' 'plc-hmi -d /system/share/plc' plc-modbus </dev/null >/data/plc/super.log 2>&1 &
+#endif

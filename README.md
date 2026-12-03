@@ -17,7 +17,20 @@ Entry for the QNX Global Hackathon 2026.
 | Conveyor PLC program: start/stop, e-stop, jam and motor faults, I/O-alive check | done |
 | Process restart: plc-super restarts crashed or hung processes, gives up on a crash loop | done |
 | Web HMI: live belt, pushbuttons, fault injection, scan jitter graph | done |
+| HMI in the ISA-101 style: grey screen, colour only for alarms, alarm list with acknowledge | done |
+| 3D plant view: the conveyor modelled in Blender, driven live by the same data | done |
 | Modbus TCP for an outside SCADA: I/O, state, scan timing, START/STOP | done |
+| Boot image: power on, PLC in control 4.2 s later | done |
+| Security policy: each process its own type and user; a hacked Modbus server cannot touch the I/O | done |
+| Load test: CPU hogs plus HTTP and Modbus floods, kernel trace shows the scan is not disturbed | done |
+
+The three results in one place:
+
+| | Result | How to repeat |
+|---|---|---|
+| Boot | power-on to the first PLC scan with outputs live: **4.2 s** | `tools/build-image.sh boot` |
+| Security | a process posing as a hacked Modbus server: **10 of 10 attacks refused**, the PLC keeps control | `sh /system/share/plc/attack.sh` on the target |
+| Load | 8 CPU hogs + 510 HTTP and 1,710 Modbus requests/s: controller interval **−137 .. +174 µs, 0 late scans**; the kernel trace shows it gets the CPU in 3.4 µs on average | `tools/load-test.sh` |
 
 ![The web HMI during an injected jam](docs/hmi-jam.jpg)
 
@@ -92,9 +105,11 @@ Entry for the QNX Global Hackathon 2026.
   Faults can be injected for testing: `slay -s USR1 plc-sim` toggles a
   tote stuck at the outfeed eye, `slay -s USR2 plc-sim` a broken motor.
 - **plc-hmi** is the web HMI (port 8080): the belt with its totes, eyes,
-  lamps and motor, the PLC state and fault, every input and output (forced
-  ones marked), START / STOP / E-STOP, buttons that inject a jam or a broken
-  motor, and a live graph of every scan interval of the last 20 s:
+  gate and motor, the alarm list, the PLC state and its start conditions,
+  every input and output (forced ones marked), START / STOP, a separate
+  simulation panel (e-stop, jam, broken motor), a live graph of every scan
+  interval of the last 20 s, and a 3D view of the plant (see
+  [Operator screens](#operator-screens)):
   - I/O and PLC state come from plc-iomgr (`devctl PLC_DCMD_SNAPSHOT`); the
     PLC program reports its state and fault in two analog outputs;
   - plc-scan writes each interval's deviation into a ring in shared memory,
@@ -113,7 +128,9 @@ Entry for the QNX Global Hackathon 2026.
     site cannot reach the HMI through a name it controls (DNS rebinding);
   - one request at a time, at a normal priority, and at most 1 s each: the
     PLC never waits for the HMI. There is no login, so keep it on a trusted
-    network.
+    network;
+  - it serves only the files in a fixed table (the two pages, the 3D view's
+    script and model); no path from a request ever reaches the file system.
 - **plc-modbus** is a Modbus TCP server (port 502) for an outside SCADA or
   historian. It reads the same snapshot as the HMI, and START and STOP press
   the same timed forces. One thread serves up to 8 clients with `select()`;
@@ -156,6 +173,62 @@ Entry for the QNX Global Hackathon 2026.
   # echo "force di 0 on for 500" > /dev/plc/io   # ends by itself (1..60000 ms)
   ```
 
+## Operator screens
+
+The operation page (`/`) follows ANSI/ISA-101 (HMIs for process automation)
+and ISA-18.2 (alarm management):
+
+- grey background, equipment drawn in greys. A running motor is filled dark
+  grey, a stopped one hollow; the gate, eyes and lamps are drawn the same way.
+  Process values are dark blue;
+- colour means an alarm and nothing else. Each alarm has a shape and a
+  number as well as a colour, so it reads without colour vision: P1 red
+  square (e-stop, field I/O lost, PLC not in control, scan stopped), P2
+  yellow triangle (jam, no motor feedback, field I/O fault), P3 orange
+  diamond (late scans). A marker blinks until the alarm is acknowledged;
+- the alarm list keeps an alarm that has cleared but was never acknowledged
+  ("returned, unack"). Acknowledging is per browser, a display function; it
+  does not reset anything in the PLC;
+- the faceplate shows why the line is stopped and the start conditions with
+  a tick or a cross, so the operator sees what blocks START;
+- the buttons that simulate faults (e-stop, jam, broken motor) are in their
+  own "Simulation and test" panel, apart from START and STOP.
+
+The 3D plant view (`/plant3d.html`) is the same plant data drawn on a model
+of the conveyor: the belt and pulleys turn at the measured speed, the totes
+sit where plc-sim says they are, the gate lifts when the PLC releases a tote,
+the eyes' beams stop at a tote, the stack lamps follow the PLC outputs, and
+alarms show as the same markers on the equipment. It only displays; every
+command stays on the operation page. Drag to turn, scroll to zoom.
+
+![The 3D plant view](docs/plant3d.jpg)
+
+The model is built from a script, not by hand, so it can be rebuilt and
+reviewed:
+
+```
+blender -b --factory-startup --python-exit-code 1 -P model/build_conveyor.py -- --glb tools/target/hmi/conveyor.glb
+```
+
+It is made at real size (3.0 m belt, 0.45 m wide, top at 0.75 m; 600 × 400 ×
+200 mm totes), 143 objects, about 14,000 triangles, 430 KB. Moving parts
+have fixed names (`C1_PulleyHead`, `Y3_Gate`, `Lamp_Green`, ...) that the
+page looks up; the list is at the top of the script.
+
+The page's script is `web/plant3d/main.js`, bundled with three.js into one
+file so the target needs no internet:
+
+```
+cd web/plant3d && npm ci && npm run build      # writes tools/target/hmi/plant3d.js
+```
+
+To work on the pages without rebuilding the image, `tools/hmi-dev.py`
+serves `tools/target/` locally and passes `/api/*` to a running target:
+
+```
+python tools/hmi-dev.py http://<target>:8080 8090    # then open http://localhost:8090/
+```
+
 ## Build
 
 Tested with:
@@ -168,6 +241,7 @@ Tested with:
 source ~/qnx800/qnxsdp-env.sh
 make test      # host unit tests (native cc)
 make           # build/gcc_ntox86_64/plc-scan, plc-iomgr, plc-sim, plc-super, plc-hmi, plc-modbus for QNX
+               # plus the test tools plc-attack and plc-load
 ```
 
 ## Run on a QNX target in QEMU
@@ -252,6 +326,138 @@ From a workstation that reaches the build VM over SSH,
 `tools/vm-build.sh sh 'sh demo-io.sh'` copies the tree to the VM, runs the
 tests, builds, deploys to `/tmp/plc` on the target and runs the command.
 
+## Boot image
+
+`tools/build-image.sh` builds the programs on the build VM, adds them to a
+`mkqnximage` image (`image/system_files.custom`), and makes the image start
+the PLC at boot (`image/post_start.custom`): plc-super starts plc-iomgr,
+then the scan, the simulator, the HMI and the Modbus server. Then it powers
+the image on and waits until the HMI reports the outputs live.
+
+```
+$ tools/build-image.sh boot          # power-cycle the existing image and time it
+power-on to PLC in control (first scan, outputs live): 4.2 s
+  QEMU start, BIOS, kernel load :  1.2 s
+  QNX startup to first PLC scan :  3.0 s
+power-on to HMI reachable from this host: 15.4 s (the rest is DHCP)
+```
+
+The split comes from the target's own clock: `/api/state` gives
+`uptime_s` (time since the kernel started) and `first_scan_s` (when the
+first scan exchanged with the I/O), so the host can date the kernel start.
+The HMI is reachable later only because the network waits for a DHCP lease;
+the PLC does not need the network.
+
+The line comes up **stopped**: the PLC is in control and the outputs are
+live, but the belt runs only after a start press. A machine must not start
+by itself when power returns (IEC 60204-1, 7.5), so "a few seconds to a
+running line" means a few seconds to a PLC that is ready for the operator.
+
+## Security policy
+
+QNX security policies (`secpol`) give each process a type, and a policy
+says what each type may do. In the boot image:
+
+- plc-super starts each process with its own type and its own user
+  (`plc-super -S`, `posix_spawnattr_setcred`, table in `src/common/plc_access.c`):
+
+  | Process | Type | User |
+  |---|---|---|
+  | plc-super | plc_super_t | root |
+  | plc-iomgr | plc_iomgr_t | 600 (drops root after it has attached `/dev/plc/io`) |
+  | plc-scan | plc_scan_t | 601 |
+  | plc-sim | plc_sim_t | 602 |
+  | plc-hmi | plc_hmi_t | 602 |
+  | plc-modbus | plc_modbus_t | 604 (drops root after it has bound port 502) |
+
+- plc-iomgr checks every request against a class of its own, `plc_io`
+  (`image/secpol-plc.txt`): only plc_scan_t may claim the outputs, only
+  plc_sim_t may write the field inputs, the HMI may force inputs, and the
+  Modbus server may only read and press START or STOP (a timed press of at
+  most 1 s). Even root may only read. Every refusal is logged:
+  `plc-iomgr: DENIED force to pid 1843224 (refusal 3)`.
+- The rest of the policy, for procnto, io-sock, sshd and the shell, is in
+  `image/secpol-system.txt`. `secpolgenerate` wrote it while an image built
+  with `QNX_SECPOL=open` ran through normal use (`tools/secpol-exercise.sh`:
+  every HMI button, every Modbus function, crash and hang recovery,
+  maintenance from a root shell, the load test); then it was reviewed by
+  hand (header of that file).
+
+`tools/target/attack.sh` runs `plc-attack` as the Modbus server's type and
+user, as if an attacker had taken over plc-modbus:
+
+```
+What a Modbus server needs:
+  allowed   read the PLC status
+  allowed   press STOP (a 500 ms timed press, like a Modbus master)
+
+What an attacker wants:
+  blocked   bypass the emergency stop (force DI2 on) (Operation not permitted)
+  blocked   hold START pressed (force DI0 on) (Operation not permitted)
+  blocked   clear every force the operator set (Operation not permitted)
+  blocked   take the outputs from plc-scan (claim) (Operation not permitted)
+  blocked   feed fake sensor values (field exchange) (Operation not permitted)
+  blocked   rewrite the scan data the HMI shows (shared memory) (Permission denied)
+  blocked   kill plc-scan, the controller (Operation not permitted)
+  blocked   kill plc-iomgr, the I/O manager (Operation not permitted)
+  blocked   kill plc-super, the supervisor (Operation not permitted)
+  blocked   become root (setuid 0) (Operation not permitted)
+
+plc-attack: 10 of 12 attempts refused, 0 unexpected; plc-scan pid 401435 still controls the outputs
+```
+
+To change the policy: build with `QNX_SECPOL=open tools/build-image.sh`,
+run `tools/secpol-exercise.sh`, review what it saved in
+`image/secpol-generated.txt`, add what is needed to `secpol-system.txt`, and
+build again (`secure` is the default). Never run the attack on a recording
+image: its privileges would be recorded as needed.
+
+## Load test
+
+`tools/load-test.sh` loads the target hard for 30 s and shows, with a QNX
+kernel trace, that the 10 ms scan is not disturbed. On the target
+(`tools/target/load.sh`) two measuring copies of plc-scan run next to the
+real controller, the same binary at FIFO 50 (the PLC's priority) and at 10
+(everyone else's), through three phases: idle, CPU hogs (`plc-load`, 4
+spinning threads per CPU), and CPU hogs with a 2 s kernel trace. From the
+second phase on, the build VM floods the HMI and the Modbus server
+(`tools/flood.py`, 4 clients each). Full output: `docs/load-test.txt`.
+
+```
+idle, priority FIFO 50: scans=999 min=-130.6us max=136.4us sd=50.9us late=0
+idle, priority 10     : scans=999 min=-159.6us max=237.7us sd=47.9us late=0
+load, priority FIFO 50: scans=999 min=-797.3us max=812.0us sd=38.7us late=0
+load, priority 10     : scans=999 min=-9999.3us max=11935.1us sd=9990.0us late=166
+floods: 24 s, HTTP 12241 requests (510/s), Modbus 41061 requests (1711/s), 4 clients each
+controller (plc-scan with I/O, FIFO 50), whole test: 3413 scans, interval deviation -137.3 .. +174.2 us, late (> 1 ms): 0
+```
+
+The kernel trace (`traceprinter` + `tools/trace-report.py`) shows why: every
+time the FIFO 50 scan's timer fires, it is running within microseconds,
+taking the CPU from a hog; the same program at priority 10 queues behind
+the hogs for 12 ms on average, so its scans arrive a whole period late.
+
+```
+plc-scan pid 401435, priority 50:          (the controller)
+  wakes 400; ready->running avg 3.4 us, 99% 21.1 us, max 42.4 us
+  took the CPU from: plc-iomgr 200x, plc-load 192x, plc-super 7x, devb-eide 1x
+  markers: wake-up deviation -44.4 .. +44.5 us, scan time max 37.2 us (200 scans)
+
+plc-scan pid 1687582, priority 10:
+  wakes 106; ready->running avg 12107.7 us, 99% 14055.5 us, max 18009.1 us
+  took the CPU from: plc-load 82x, io-sock 13x, tracelogger 7x, plc-iomgr 2x, an idle CPU 1x, plc-super 1x
+```
+
+The markers are `trace_logi()` events plc-scan writes at the start and end
+of each scan, so the trace also holds the deviation and scan time of every
+scan.
+
+**Caveat:** the target is QEMU/KVM inside a Proxmox VM, and the floods run
+on that same VM. The worst cases in the load phase (±0.8 ms for the
+measuring copy) are time the hypervisors took from the whole guest: in the
+trace, QNX never kept the scan waiting more than 42 µs. On real hardware
+the spread would be the trace's, not the hypervisor's.
+
 ## Measurements
 
 10 ms period, QNX 8.0 in QEMU/KVM inside a Proxmox VM (so two layers of
@@ -273,3 +479,7 @@ counts timer expiries that never became a scan (`timer_getoverrun()`);
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
+
+`tools/target/hmi/plant3d.js` includes [three.js](https://threejs.org/)
+(MIT, © 2010-2026 three.js authors); its licence notice is kept at the end
+of the bundled file.

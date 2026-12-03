@@ -1,0 +1,13 @@
+{
+  "name": "qnx-plc-plant3d",
+  "private": true,
+  "description": "3D plant view of conveyor C1, bundled into tools/target/hmi/plant3d.js",
+  "license": "MIT",
+  "scripts": {
+    "build": "esbuild main.js --bundle --minify --format=esm --target=es2020 --legal-comments=eof --outfile=../../tools/target/hmi/plant3d.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "three": "0.187.0"
+  }
+}

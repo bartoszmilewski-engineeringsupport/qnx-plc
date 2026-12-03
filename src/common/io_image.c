@@ -223,6 +223,12 @@ int io_image_command(io_image_t *img, const char *line, uint64_t now_ns)
         if (bit < 0) {
             return EINVAL;
         }
+        /* A timed press never overrides a plain force: it would end that
+         * force when it runs out, and a client allowed only to press START
+         * or STOP (operate) could release a maintenance force. */
+        if (for_ms && (img->force_mask & (1u << bit)) && img->force_until[bit] == 0) {
+            return EBUSY;
+        }
         img->force_mask |= 1u << bit;
         img->force_until[bit] = for_ms ? now_ns + for_ms * 1000000ULL : 0;
         if (on) {

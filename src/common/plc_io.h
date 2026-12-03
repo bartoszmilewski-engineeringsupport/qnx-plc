@@ -25,7 +25,18 @@
  *   devctl(fd, PLC_DCMD_SNAPSHOT, &s, sizeof s, NULL);   s: plc_io_snapshot_t
  *
  * read() returns a text view of the image; write() takes text commands:
- *   force di <bit> on|off     release di <bit>     release all
+ *   force di <bit> on|off [for <ms>]     release di <bit>     release all
+ *
+ * Access: under a security policy every request is checked against the
+ * client's type in the class plc_io (plc_access.h, image/secpol-plc.txt):
+ *   CLAIM, CTRL_EXCHANGE      control
+ *   FIELD_EXCHANGE            field
+ *   STATUS, SNAPSHOT, read()  read
+ *   "force di 0 on for MS", "force di 1 off for MS" (MS 1..1000)
+ *                             operate (press START, STOP)
+ *   any other write() line    force
+ * A refused request fails with EPERM. Without a policy only root clients
+ * are allowed.
  */
 #ifndef QNXPLC_PLC_IO_H
 #define QNXPLC_PLC_IO_H

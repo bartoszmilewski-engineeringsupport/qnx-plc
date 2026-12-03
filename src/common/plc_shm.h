@@ -36,6 +36,7 @@ typedef struct {
     uint32_t period_us;
     int32_t  priority;
     uint32_t report_s;
+    uint32_t first_scan_ms;         /* CLOCK_MONOTONIC (time since boot) of this controller's first scan; 0 = none yet */
     plc_jitter_summary_t window;    /* the last report window */
     uint64_t scans;
     uint64_t head;                  /* intervals written; interval i is ring[i % PLC_SHM_RING] */

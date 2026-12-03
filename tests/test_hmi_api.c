@@ -17,6 +17,17 @@ static void test_routes(void)
 {
     CHECK(parse("GET / HTTP/1.1\r\nHost: 192.168.122.118:8080\r\n\r\n").route == HMI_PAGE);
     CHECK(parse("GET /index.html HTTP/1.0\r\n\r\n").route == HMI_PAGE);
+    hmi_request_t f = parse("GET / HTTP/1.0\r\n\r\n");
+    CHECK(f.file != NULL && strcmp(f.file, "hmi.html") == 0 && !f.cacheable);
+    f = parse("GET /plant3d.html?x=1 HTTP/1.0\r\n\r\n");
+    CHECK(f.route == HMI_PAGE && strcmp(f.file, "plant3d.html") == 0);
+    f = parse("GET /hmi/conveyor.glb HTTP/1.1\r\n\r\n");
+    CHECK(f.route == HMI_PAGE && strcmp(f.type, "model/gltf-binary") == 0 && f.cacheable);
+    CHECK(parse("POST /hmi/plant3d.js HTTP/1.1\r\n\r\n").route == HMI_METHOD);
+    CHECK(parse("GET /hmi/../hmi.html HTTP/1.1\r\n").route == HMI_NOT_FOUND);
+    CHECK(parse("GET /hmi/ HTTP/1.1\r\n").route == HMI_NOT_FOUND);
+    CHECK(parse("GET /hmi/three.js HTTP/1.1\r\n").route == HMI_NOT_FOUND);
+    CHECK(parse("GET /api/state HTTP/1.1\r\n").file == NULL);
     CHECK(parse("GET /api/state HTTP/1.1\r\n").route == HMI_STATE);
     CHECK(parse("GET /favicon.ico HTTP/1.1\r\n").route == HMI_NOT_FOUND);
     CHECK(parse("GET /../etc/passwd HTTP/1.1\r\n").route == HMI_NOT_FOUND);
@@ -86,6 +97,7 @@ static void test_state_json(void)
     CHECK(strstr(buf, "\"io\":{\"ok\":false}") != NULL);
     CHECK(strstr(buf, "\"sim\":{\"ok\":false}") != NULL);
     CHECK(strstr(buf, "\"scan\":{\"ok\":false}") != NULL);
+    CHECK(strstr(buf, "\"uptime_s\":0.000}") != NULL);
 
     v.io_ok = 1;
     v.io.st.safe = 0;

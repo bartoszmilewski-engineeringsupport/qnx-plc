@@ -2,8 +2,11 @@
  * pushbuttons. Pure C with no OS calls, so it is unit-tested on the host;
  * plc-hmi adds the sockets, /dev/plc/io and the shared memory.
  *
- *   GET  /                 the page (hmi.html)
- *   GET  /api/state        I/O, PLC state, the plant picture, scan timing
+ *   GET  /                 the operator page (hmi.html)
+ *   GET  /plant3d.html     the 3D plant view, with /hmi/plant3d.js and
+ *                          /hmi/conveyor.glb (only the files in the table
+ *                          in hmi_api.c are served, so no path can escape)
+ *   GET  /api/state       I/O, PLC state, the plant picture, scan timing
  *   GET  /api/jitter?since=N   scan intervals from index N on
  *   POST /api/cmd/<name>   a pushbutton: start, stop, estop, estop_reset,
  *                          jam, motor (the last two inject plant faults);
@@ -21,7 +24,7 @@
 
 typedef enum {
     HMI_BAD = 0,       /* malformed request */
-    HMI_PAGE,
+    HMI_PAGE,          /* a static file: file, type */
     HMI_STATE,
     HMI_JITTER,
     HMI_CMD,
@@ -34,6 +37,9 @@ typedef struct {
     hmi_route_t route;
     uint64_t    since;      /* HMI_JITTER */
     char        cmd[24];    /* HMI_CMD */
+    const char *file;       /* HMI_PAGE: path below the page directory */
+    const char *type;       /* HMI_PAGE: Content-Type */
+    int         cacheable;  /* HMI_PAGE: may be cached (not the live-edited pages) */
 } hmi_request_t;
 
 /* Parse the request line of an HTTP request. */
@@ -64,6 +70,7 @@ typedef struct {
     plc_sim_shm_t     sim;
     int               scan_ok;
     plc_scan_shm_t    scan;    /* only the fields before ring are used */
+    uint64_t          uptime_ms; /* CLOCK_MONOTONIC when gathered: time since boot */
 } hmi_view_t;
 
 /* The /api/state body. Returns the length, or -1 if buf is too small. */

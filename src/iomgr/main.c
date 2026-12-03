@@ -10,7 +10,13 @@
  * controller that hangs (or spins at its own priority) still has its
  * outputs dropped to the safe state.
  *
- * Usage: plc-iomgr [-t watchdog_ms] [-P watchdog_priority]
+ * Access control: every request is checked against a permission of the
+ * security policy class "plc_io" (control, field, force, operate, read; see
+ * plc_access.h) with secpol_check_permission(). Without a policy, libsecpol
+ * allows only root clients. With -U the manager gives up root once
+ * /dev/plc/io is attached.
+ *
+ * Usage: plc-iomgr [-t watchdog_ms] [-P watchdog_priority] [-U uid:gid]
  */
 
 /* Handlers take the standard iofunc OCB, not the default void *. */
@@ -18,6 +24,7 @@ struct _iofunc_ocb;
 #define RESMGR_OCB_T struct _iofunc_ocb
 
 #include <errno.h>
+#include <grp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,8 +34,10 @@ struct _iofunc_ocb;
 #include <sys/dispatch.h>
 #include <sys/iofunc.h>
 #include <sys/neutrino.h>
+#include <secpol/secpol.h>
 
 #include "io_image.h"
+#include "plc_access.h"
 #include "plc_io.h"
 
 #define TICK_NS (10 * 1000000L)   /* watchdog check period */
@@ -37,6 +46,10 @@ static io_image_t g_img;
 static resmgr_connect_funcs_t g_connect_funcs;
 static resmgr_io_funcs_t g_io_funcs;
 static iofunc_attr_t g_attr;
+static secpol_permission_t *g_perm[PLC_PERM_COUNT];
+static uint32_t g_self_type;
+static unsigned long g_denied;
+static int g_no_policy;
 
 static uint64_t now_ns(void)
 {
@@ -58,11 +71,39 @@ static uint64_t conn_id(const iofunc_ocb_t *ocb)
     return (uint64_t)(uintptr_t)ocb;
 }
 
+/* Does the client of this request hold permission p of class plc_io? A
+ * refusal is logged (the first 20, then every 100th, so a flood cannot fill
+ * the log). */
+static int allowed(resmgr_context_t *ctp, plc_perm_t p)
+{
+    if (g_perm[p] != NULL) {
+        if (secpol_check_permission(&ctp->info, g_self_type, g_perm[p]) == 0) {
+            return 1;
+        }
+    } else if (g_no_policy) {
+        /* No policy and so no permission object: root clients only, as
+         * secpol_check_permission() does without a policy. */
+        struct _client_info cinfo;
+        if (ConnectClientInfo(ctp->info.scoid, &cinfo, 0) != -1 && cinfo.cred.euid == 0) {
+            return 1;
+        }
+    }
+    g_denied++;
+    if (g_denied <= 20 || g_denied % 100 == 0) {
+        printf("plc-iomgr: DENIED %s to pid %d (refusal %lu)\n", plc_perm_name(p), ctp->info.pid, g_denied);
+        fflush(stdout);
+    }
+    return 0;
+}
+
 static int io_read(resmgr_context_t *ctp, io_read_t *msg, iofunc_ocb_t *ocb)
 {
     int status = iofunc_read_verify(ctp, msg, ocb, NULL);
     if (status != EOK) {
         return status;
+    }
+    if (!allowed(ctp, PLC_PERM_READ)) {
+        return EPERM;
     }
     if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) {
         return ENOSYS;
@@ -120,13 +161,16 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, iofunc_ocb_t *ocb)
     text[nbytes] = '\0';
 
     /* One command per line. Try them all on a copy first, so a write with a
-     * bad line changes nothing. */
+     * bad or forbidden line changes nothing. */
     char check[sizeof text];
     uint64_t now = now_ns();
     io_image_t trial = g_img;
     char *save = NULL;
     memcpy(check, text, nbytes + 1);
     for (char *line = strtok_r(check, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        if (!allowed(ctp, plc_cmd_perm(line))) {
+            return EPERM;
+        }
         status = io_image_command(&trial, line, now);
         if (status != EOK) {
             return status;
@@ -158,6 +202,20 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     size_t reply_bytes = 0;
     uint64_t now = now_ns();
     unsigned dcmd = (unsigned)msg->i.dcmd;
+
+    plc_perm_t need;
+    if (dcmd == (unsigned)PLC_DCMD_CLAIM || dcmd == (unsigned)PLC_DCMD_CTRL_EXCHANGE) {
+        need = PLC_PERM_CONTROL;
+    } else if (dcmd == (unsigned)PLC_DCMD_FIELD_EXCHANGE) {
+        need = PLC_PERM_FIELD;
+    } else if (dcmd == (unsigned)PLC_DCMD_STATUS || dcmd == (unsigned)PLC_DCMD_SNAPSHOT) {
+        need = PLC_PERM_READ;
+    } else {
+        return ENOSYS;
+    }
+    if (!allowed(ctp, need)) {
+        return EPERM;
+    }
 
     if (dcmd == (unsigned)PLC_DCMD_CTRL_EXCHANGE || dcmd == (unsigned)PLC_DCMD_FIELD_EXCHANGE) {
         if (msg->i.nbytes < sizeof x ||
@@ -251,15 +309,22 @@ int main(int argc, char **argv)
 {
     unsigned long timeout_ms = 100;
     int wd_priority = 60;
+    const char *drop_to = NULL;
     int c;
-    while ((c = getopt(argc, argv, "t:P:")) != -1) {
+    while ((c = getopt(argc, argv, "t:P:U:")) != -1) {
         switch (c) {
         case 't': timeout_ms = strtoul(optarg, NULL, 10); break;
         case 'P': wd_priority = atoi(optarg); break;
+        case 'U': drop_to = optarg; break;
         default:
-            fprintf(stderr, "usage: %s [-t watchdog_ms] [-P watchdog_priority]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-t watchdog_ms] [-P watchdog_priority] [-U uid:gid]\n", argv[0]);
             return EXIT_FAILURE;
         }
+    }
+    uint32_t uid = 0, gid = 0;
+    if (drop_to != NULL && plc_parse_ids(drop_to, &uid, &gid) != 0) {
+        fprintf(stderr, "-U wants uid:gid, not root\n");
+        return EXIT_FAILURE;
     }
     if (timeout_ms < 20 || timeout_ms > 60000 || wd_priority < 1 || wd_priority > 254) {
         fprintf(stderr, "watchdog must be 20..60000 ms, priority 1..254\n");
@@ -308,8 +373,30 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    /* Access control. Look the permissions up while still root, then drop
+     * root: /dev/plc/io is attached and the timer exists. */
+    g_self_type = secpol_type_id();
+    for (int p = 0; p < PLC_PERM_COUNT; p++) {
+        g_perm[p] = secpol_get_permission(NULL, PLC_PERM_CLASS, plc_perm_name((plc_perm_t)p), 0);
+    }
+    uint32_t policy = SECPOL_POLICY_ID_NO_POLICY;
+    if (secpol_get_policy_id(&policy) == -1) {
+        policy = SECPOL_POLICY_ID_NO_POLICY;
+    }
+    g_no_policy = policy == SECPOL_POLICY_ID_NO_POLICY;
+    if (drop_to != NULL && (setgroups(0, NULL) == -1 || setgid((gid_t)gid) == -1 || setuid((uid_t)uid) == -1)) {
+        perror("plc-iomgr: dropping root");
+        return EXIT_FAILURE;
+    }
+
     printf("plc-iomgr: %s ready, watchdog %lu ms at priority %d, outputs SAFE until claimed\n",
            PLC_IO_PATH, timeout_ms, wd_priority);
+    if (policy == SECPOL_POLICY_ID_NO_POLICY) {
+        printf("plc-iomgr: no security policy: only root clients are allowed\n");
+    } else {
+        printf("plc-iomgr: security policy 0x%08x, uid %d: each request is checked against class "
+               PLC_PERM_CLASS "\n", (unsigned)policy, (int)getuid());
+    }
     fflush(stdout);
 
     dispatch_context_t *ctp = dispatch_context_alloc(dpp);

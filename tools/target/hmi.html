@@ -3,505 +3,479 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>QNX-PLC conveyor HMI</title>
+<title>C1 Conveyor - QNX-PLC</title>
+<!--
+  Operator display for conveyor C1, laid out after ISA-101 (high-performance
+  HMI): a grey background, equipment drawn flat in greys, and colour kept for
+  alarms only, so an abnormal state is the only thing that stands out.
+    - Running equipment is drawn filled dark grey, stopped equipment hollow;
+      the state is also written out, so nothing depends on colour alone.
+    - Alarm indicators: priority 1 red square, 2 yellow triangle, 3 orange
+      diamond, each with its number. Blinking = not yet acknowledged.
+    - Process values are dark blue, labels black.
+    - Fault injection and the e-stop button are simulation tools, kept apart
+      from the operator's commands.
+-->
 <style>
   :root {
-    --bg: #070b10; --bg2: #0d131b; --panel: rgba(20, 28, 38, .78); --edge: rgba(148, 178, 210, .14);
-    --text: #e3ebf3; --dim: #8496a8; --faint: #4c5b6b;
-    --cyan: #38bdf8; --green: #22c55e; --red: #ef4444; --amber: #f59e0b;
-    --mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    --screen: #c8c9ca; --panel: #dcdddd; --panel2: #e6e7e7; --line: #a3a5a7; --line2: #8c8f92;
+    --text: #1b1c1d; --text2: #4a4d50; --text3: #6b6e71;
+    --equip: #3d4043; --equip-off: #e6e7e7; --value: #0b2d72;
+    --p1: #e1251b; --p2: #f3c300; --p3: #f07d00;
+    --bar: #33373b; --bar-text: #e9eaeb;
+    --mono: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
   }
   * { box-sizing: border-box; }
-  html { background: var(--bg); }
-  body { margin: 0; color: var(--text); min-height: 100vh;
-         font: 14px/1.45 "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
-         background:
-           radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, .10), transparent 60%),
-           radial-gradient(900px 500px at 100% 0%, rgba(34, 197, 94, .06), transparent 60%),
-           linear-gradient(var(--bg2), var(--bg) 70%); }
-  body::before { content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .35;
-                 background-image: linear-gradient(rgba(148, 178, 210, .05) 1px, transparent 1px),
-                                   linear-gradient(90deg, rgba(148, 178, 210, .05) 1px, transparent 1px);
-                 background-size: 32px 32px; mask-image: linear-gradient(#000, transparent 80%); }
+  html, body { margin: 0; background: var(--screen); color: var(--text); }
+  body { font: 13px/1.4 "Segoe UI", Arial, Helvetica, sans-serif; min-width: 980px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .val { color: var(--value); font-variant-numeric: tabular-nums; font-weight: 600; }
 
-  /* header */
-  header { position: relative; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-           padding: 14px 22px; border-bottom: 1px solid var(--edge);
-           background: linear-gradient(rgba(13, 19, 27, .9), rgba(13, 19, 27, .6)); backdrop-filter: blur(6px); }
-  .brand { display: flex; align-items: center; gap: 12px; margin-right: 14px; }
-  .brand svg { width: 34px; height: 34px; }
-  .brand h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: .02em; }
-  .brand h1 b { color: var(--cyan); }
-  .brand small { display: block; color: var(--dim); font-size: 12px; font-weight: 500; }
-  .spacer { flex: 1; }
-  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border-radius: 999px;
-          font-size: 12.5px; font-weight: 600; white-space: nowrap; color: var(--text);
-          background: rgba(148, 178, 210, .08); border: 1px solid var(--edge); }
-  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
-  .pill.ok { color: #b7f7cf; border-color: rgba(34, 197, 94, .35); background: rgba(34, 197, 94, .10); }
-  .pill.ok i { background: var(--green); box-shadow: 0 0 8px var(--green); }
-  .pill.bad { color: #ffc4c4; border-color: rgba(239, 68, 68, .45); background: rgba(239, 68, 68, .12); }
-  .pill.bad i { background: var(--red); box-shadow: 0 0 8px var(--red); animation: blink 1s steps(2) infinite; }
-  .pill.warn { color: #ffe0a8; border-color: rgba(245, 158, 11, .45); background: rgba(245, 158, 11, .12); }
-  .pill.warn i { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
-  .pill.live i { animation: pulse 1.6s ease-out infinite; }
-  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, .7); } 100% { box-shadow: 0 0 0 9px rgba(34, 197, 94, 0); } }
-  @keyframes blink { 50% { opacity: .25; } }
+  /* title bar */
+  .titlebar { display: flex; align-items: stretch; height: 40px; background: var(--bar); color: var(--bar-text); }
+  .titlebar .unit { display: flex; align-items: center; gap: 10px; padding: 0 16px; border-right: 1px solid #50555a; }
+  .titlebar .unit b { font-size: 15px; font-weight: 600; }
+  .titlebar .unit span { color: #a9adb1; }
+  .titlebar nav { display: flex; }
+  .titlebar nav a { display: flex; align-items: center; padding: 0 16px; color: #c9ccd0; text-decoration: none;
+                    border-right: 1px solid #50555a; }
+  .titlebar nav a:hover { background: #41464b; }
+  .titlebar nav a.here { background: var(--screen); color: var(--text); font-weight: 600; }
+  .titlebar .sys { margin-left: auto; display: flex; align-items: center; gap: 18px; padding: 0 16px; color: #c9ccd0; }
+  .titlebar .sys .link-bad { color: #fff; background: var(--p1); padding: 2px 8px; }
+  .titlebar .clock { font: 14px var(--mono); color: #fff; }
+
+  /* alarm summary */
+  .alarms { margin: 8px 10px 0; background: var(--panel); border: 1px solid var(--line); }
+  .alarms-head { display: flex; align-items: center; gap: 14px; padding: 5px 10px; border-bottom: 1px solid var(--line); }
+  .alarms-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
+  .alarms-head .counts { display: flex; gap: 12px; color: var(--text2); }
+  .alarms-head .counts span { display: inline-flex; align-items: center; gap: 5px; }
+  .alarms-head .note { color: var(--text3); font-size: 12px; }
+  .alarms-head button { margin-left: auto; }
+  .alarm-list { height: 96px; overflow-y: auto; }
+  .alarm-list table { width: 100%; border-collapse: collapse; }
+  .alarm-list td { padding: 3px 10px; border-bottom: 1px solid #cfd0d1; white-space: nowrap; }
+  .alarm-list tr { cursor: pointer; }
+  .alarm-list tr:hover td { background: var(--panel2); }
+  .alarm-list td.desc { width: 100%; white-space: normal; }
+  .alarm-list td.state { color: var(--text2); font-size: 12px; }
+  .alarm-list tr.unack td.state { color: var(--text); font-weight: 600; }
+  .alarm-list tr.rtn td { color: var(--text3); }
+  .alarm-list .empty td { color: var(--text3); cursor: default; }
+
+  /* alarm indicator: shape + number + colour */
+  .ind { display: inline-block; width: 18px; height: 16px; vertical-align: middle; }
+  .ind svg { display: block; width: 18px; height: 16px; }
+  .blink { animation: blink 1s steps(2, jump-none) infinite; }
+  @keyframes blink { 50% { opacity: .15; } }
 
   /* layout */
-  main { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; padding: 16px 22px; }
-  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-  .panel { position: relative; background: var(--panel); border: 1px solid var(--edge); border-radius: 14px;
-           padding: 14px 16px 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .04); }
-  .panel-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
-  .panel h2 { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
-  .panel h2 + .sub { color: var(--faint); font-size: 12px; }
-  .panel-head .right { margin-left: auto; text-align: right; }
-  @media (max-width: 1060px) { main { grid-template-columns: 1fr; } }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 8px; padding: 8px 10px 10px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); }
+  .panel > h2 { margin: 0; padding: 5px 10px; font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--line);
+                display: flex; align-items: baseline; gap: 10px; }
+  .panel > h2 small { font-weight: 400; color: var(--text3); font-size: 12px; }
+  .panel > h2 .right { margin-left: auto; font-weight: 400; color: var(--text2); }
+  .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 
-  /* line scene */
-  #belt { width: 100%; height: auto; display: block; border-radius: 10px;
-          background: radial-gradient(80% 90% at 50% 20%, #142030, #0a1018); }
-  .scene-text { font-family: inherit; fill: var(--dim); font-size: 11px; letter-spacing: .06em; }
-  .chip { fill: rgba(10, 16, 24, .85); stroke: rgba(148, 178, 210, .25); }
+  /* process graphic */
+  #pg { display: block; width: 100%; height: auto; background: var(--panel); }
+  #pg text { font-family: "Segoe UI", Arial, sans-serif; fill: var(--text); }
+  #pg .lbl { font-size: 12px; fill: var(--text2); }
+  #pg .tag { font-size: 11px; fill: var(--text3); }
+  #pg .v { font-size: 13px; font-weight: 600; fill: var(--value); }
+  #pg .eq { stroke: var(--equip); stroke-width: 1.5; fill: var(--equip-off); }
+  #pg .eq.on { fill: var(--equip); }
+  #pg .thin { stroke: var(--equip); stroke-width: 1; fill: none; }
   .tote { transition: transform .17s linear, opacity .4s; }
-  .tote.stuck .box { stroke: var(--red); stroke-width: 3; animation: stuck 0.8s ease-in-out infinite; }
-  @keyframes stuck { 50% { stroke-opacity: .2; } }
-  .cleats { animation: cleat 1s linear infinite; animation-play-state: paused; }
-  @keyframes cleat { to { transform: translateX(24px); } }
-  .spin { transform-box: view-box; animation: spin 1s linear infinite; animation-play-state: paused; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  #gate-bar { transition: transform .3s ease, fill .3s; }
-  .beam { stroke-width: 2.5; stroke-dasharray: 5 4; transition: stroke .15s; }
-  .beam.clear { stroke: rgba(34, 197, 94, .55); }
-  .beam.blocked { stroke: var(--red); stroke-dasharray: none; filter: url(#glow); }
-  .lamp { transition: fill .15s; }
-  #banner { transition: opacity .2s; }
-  #banner.fault rect { fill: rgba(127, 29, 29, .92); stroke: var(--red); }
-  #banner.safe rect { fill: rgba(120, 72, 6, .92); stroke: var(--amber); }
-  #banner.fault { animation: banner 1.2s ease-in-out infinite; }
-  @keyframes banner { 50% { opacity: .78; } }
+  .tote rect { fill: #f7f7f7; stroke: var(--equip); stroke-width: 1.2; }
+  .beam { stroke: var(--equip); stroke-width: 1.2; stroke-dasharray: 3 4; }
+  .beam.blocked { stroke-width: 2.5; stroke-dasharray: none; }
 
-  /* KPI cards */
-  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-top: 12px; }
-  .kpi { border-radius: 10px; padding: 10px 12px; background: rgba(7, 11, 16, .55); border: 1px solid var(--edge); }
-  .kpi b { display: block; font: 600 24px/1.15 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
-  .kpi b small { font-size: 13px; color: var(--dim); font-weight: 500; margin-left: 3px; }
-  .kpi span { color: var(--dim); font-size: 12px; }
-  .kpi.accent b { color: var(--cyan); text-shadow: 0 0 18px rgba(56, 189, 248, .35); }
+  /* faceplate */
+  .fp { padding: 10px; }
+  .fp-state { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); }
+  .fp-state b { font-size: 20px; font-weight: 600; letter-spacing: .02em; }
+  .fp-state .sub { color: var(--text2); }
+  .fp-state .why { flex-basis: 100%; color: var(--text); }
+  .fp-state { flex-wrap: wrap; }
+  .cmds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  button { font: inherit; color: var(--text); background: #eeefef; border: 1px solid var(--line2); padding: 6px 12px; cursor: pointer; }
+  button:hover { background: #f7f7f7; }
+  button:active { background: #d2d3d4; }
+  button:focus-visible { outline: 2px solid var(--value); outline-offset: 1px; }
+  .cmd { padding: 11px 0; font-size: 15px; font-weight: 600; }
+  .cmd.active { background: var(--equip); color: #fff; border-color: var(--equip); }
+  .perm { margin: 10px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+  .perm li { display: flex; align-items: center; gap: 8px; padding: 4px 2px; border-bottom: 1px solid #cfd0d1; }
+  .perm .chk { width: 15px; height: 15px; border: 1.5px solid var(--equip); flex: none; display: grid; place-items: center; }
+  .perm .chk.ok { background: var(--equip); }
+  .perm .chk.ok::after { content: ""; width: 7px; height: 4px; border: 2px solid #fff; border-top: 0; border-right: 0;
+                         transform: translate(0, -1px) rotate(-45deg); }
+  .perm .note { margin-left: auto; color: var(--text3); font-size: 12px; }
+  .kv { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; margin-top: 10px; }
+  .kv span { color: var(--text2); }
+  .kv b { text-align: right; }
+  .fp h3, .side h3 { margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: var(--text2); }
 
-  /* jitter */
-  .chart { display: flex; gap: 8px; height: 240px; }
-  .chart canvas { display: block; height: 100%; border-radius: 10px; background: rgba(7, 11, 16, .6); border: 1px solid var(--edge); }
-  #jitter { flex: 1; min-width: 0; }
-  #hist { width: 120px; flex: none; }
-  .worst { font: 600 26px/1 var(--mono); color: var(--cyan); text-shadow: 0 0 18px rgba(56, 189, 248, .4); }
-  .worst small { font-size: 13px; color: var(--dim); }
-  .worst-label { color: var(--dim); font-size: 11.5px; }
-  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
-  @media (max-width: 700px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .stats > div { padding: 8px 10px; border-radius: 8px; background: rgba(7, 11, 16, .45); border: 1px solid rgba(148, 178, 210, .08); }
-  .stats span { display: block; color: var(--dim); font-size: 11.5px; }
-  .stats b { font: 600 14.5px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* simulation */
+  .sim { border: 1px dashed var(--line2); background: transparent; }
+  .sim > h2 { border-bottom: 1px dashed var(--line2); }
+  .sim-body { padding: 8px 10px 10px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .sim-body button.on { background: var(--equip); color: #fff; border-color: var(--equip); }
+  .sim-body p { grid-column: 1 / -1; margin: 2px 0 0; color: var(--text3); font-size: 12px; }
 
-  /* operator panel */
-  .ops { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  button { font: inherit; cursor: pointer; color: #fff; border: 0; -webkit-tap-highlight-color: transparent; }
-  .pb { position: relative; padding: 16px 10px; border-radius: 12px; font-weight: 800; letter-spacing: .12em; font-size: 14px;
-        border: 1px solid rgba(255, 255, 255, .12); transition: transform .06s, box-shadow .2s, filter .2s; }
-  .pb::before { content: ""; position: absolute; inset: 5px; border-radius: 9px; border: 1px solid rgba(255, 255, 255, .16); pointer-events: none; }
-  .pb:hover { filter: brightness(1.12); }
-  .pb:active { transform: translateY(2px) scale(.99); }
-  .pb-start { background: linear-gradient(#26b35f, #13803f); box-shadow: 0 6px 18px rgba(34, 197, 94, .25), inset 0 1px 0 rgba(255, 255, 255, .25); }
-  .pb-start.lit { box-shadow: 0 0 26px rgba(34, 197, 94, .65), inset 0 1px 0 rgba(255, 255, 255, .3); }
-  .pb-stop { background: linear-gradient(#3a4552, #232b35); box-shadow: 0 6px 18px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .12); }
-  .estop-wrap { display: flex; align-items: center; gap: 16px; margin-top: 16px; padding: 14px;
-                border-radius: 12px; background: repeating-linear-gradient(-45deg, rgba(245, 158, 11, .10) 0 10px, transparent 10px 20px);
-                border: 1px solid rgba(245, 158, 11, .25); }
-  .collar { flex: none; width: 112px; height: 112px; border-radius: 50%; display: grid; place-items: center;
-            background: radial-gradient(circle at 35% 30%, #ffe066, #f2b705 55%, #b78300);
-            box-shadow: 0 6px 16px rgba(0, 0, 0, .5), inset 0 -3px 6px rgba(0, 0, 0, .25); }
-  .mushroom { width: 84px; height: 84px; border-radius: 50%; font-size: 10px; font-weight: 800; letter-spacing: .06em; line-height: 1.15;
-              background: radial-gradient(circle at 35% 30%, #ff7a6b, #e0261a 45%, #8f120a);
-              box-shadow: 0 7px 0 #5e0b05, 0 10px 18px rgba(0, 0, 0, .6), inset 0 2px 4px rgba(255, 255, 255, .35);
-              transition: transform .08s, box-shadow .08s; }
-  .mushroom:active, .mushroom.latched { transform: translateY(6px);
-              box-shadow: 0 1px 0 #5e0b05, 0 3px 8px rgba(0, 0, 0, .6), inset 0 2px 8px rgba(0, 0, 0, .45); }
-  .mushroom.latched { background: radial-gradient(circle at 35% 30%, #c2463b, #9c1a10 45%, #5c0a05); }
-  .estop-text b { display: block; font-size: 13px; letter-spacing: .04em; }
-  .estop-text span { color: var(--dim); font-size: 12px; }
-  .estop-wrap.latched { border-color: var(--red); background: repeating-linear-gradient(-45deg, rgba(239, 68, 68, .14) 0 10px, transparent 10px 20px); }
-  .estop-wrap.latched .estop-text b { color: #ffb4b4; }
-  .note { color: var(--faint); font-size: 12px; margin: 10px 2px 0; }
-  .section { margin-top: 18px; }
-  .section h2 { margin-bottom: 10px; }
-  .inject { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .inject button { display: flex; align-items: center; gap: 8px; justify-content: center; padding: 11px 8px; border-radius: 10px;
-                   font-weight: 600; font-size: 13px; color: var(--text); background: rgba(148, 178, 210, .06);
-                   border: 1px dashed rgba(245, 158, 11, .45); transition: background .2s, box-shadow .2s; }
-  .inject button svg { width: 16px; height: 16px; flex: none; }
-  .inject button:hover { background: rgba(245, 158, 11, .12); }
-  .inject button.on { color: #ffe0a8; background: rgba(245, 158, 11, .2); border-style: solid; border-color: var(--amber);
-                      box-shadow: 0 0 18px rgba(245, 158, 11, .3); }
+  /* trend */
+  .trend-wrap { display: flex; gap: 6px; height: 200px; padding: 8px 10px 0; }
+  .trend-wrap canvas { display: block; height: 100%; background: var(--panel2); border: 1px solid var(--line); }
+  #trend { flex: 1; min-width: 0; }
+  #hist { width: 96px; flex: none; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); margin-top: 8px; }
+  .stats div { padding: 5px 10px; border-right: 1px solid #cfd0d1; }
+  .stats div:nth-child(4n) { border-right: 0; }
+  .stats div:nth-child(-n+4) { border-bottom: 1px solid #cfd0d1; }
+  .stats span { display: block; color: var(--text2); font-size: 12px; }
 
   /* I/O */
-  .io-group { color: var(--faint); font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; padding: 8px 2px 4px; }
-  .io-row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 7px; font-size: 13px; }
-  .io-row:nth-child(even) { background: rgba(148, 178, 210, .035); }
-  .io-row .addr { font: 12px var(--mono); color: var(--dim); width: 34px; }
-  .led { width: 12px; height: 12px; border-radius: 50%; flex: none; background: radial-gradient(circle at 35% 35%, #3a4654, #1c242d);
-         border: 1px solid rgba(0, 0, 0, .6); }
-  .led.on { background: radial-gradient(circle at 35% 35%, #b9ffd2, var(--green) 55%, #0f7a35); box-shadow: 0 0 10px rgba(34, 197, 94, .8); }
-  .led.on.out { background: radial-gradient(circle at 35% 35%, #c9f0ff, var(--cyan) 55%, #0b6b99); box-shadow: 0 0 10px rgba(56, 189, 248, .8); }
-  .forced { margin-left: auto; font: 700 10px var(--mono); letter-spacing: .08em; color: #1a1205; background: var(--amber);
-            padding: 1px 6px; border-radius: 4px; }
+  .io { width: 100%; border-collapse: collapse; }
+  .io th { text-align: left; font-weight: 600; font-size: 12px; color: var(--text2); padding: 5px 8px 3px; }
+  .io td { padding: 3px 8px; border-top: 1px solid #cfd0d1; }
+  .io td.addr { font: 12px var(--mono); color: var(--text2); width: 44px; }
+  .io td.st { width: 40px; text-align: right; }
+  .io .force { display: inline-block; margin-left: 6px; padding: 0 4px; font-size: 11px; font-weight: 700; color: #fff; background: var(--equip); }
+  .io .group td { font-weight: 600; font-size: 12px; color: var(--text2); background: var(--panel2); }
 
-  footer { position: relative; padding: 4px 22px 18px; color: var(--faint); font-size: 12px; }
-  footer b { color: var(--dim); font-weight: 600; }
+  footer { padding: 0 12px 10px; color: var(--text2); font-size: 12px; }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">
-    <svg viewBox="0 0 40 40" aria-hidden="true">
-      <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#22c55e"/></linearGradient></defs>
-      <path d="M20 2 36 11v18L20 38 4 29V11z" fill="none" stroke="url(#lg)" stroke-width="2.5"/>
-      <path d="M11 24h5l3-9 3 13 3-8h4" fill="none" stroke="#e3ebf3" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-    <div><h1>QNX<b>-</b>PLC</h1><small>Conveyor 1 &middot; soft PLC on QNX Neutrino 8.0</small></div>
+<div class="titlebar">
+  <div class="unit"><b>C1 Conveyor</b><span>infeed to downstream C2</span></div>
+  <nav>
+    <a class="here" href="hmi.html">Operation</a>
+    <a href="plant3d.html">3D plant view</a>
+  </nav>
+  <div class="sys">
+    <span id="sys-plc">PLC &hellip;</span>
+    <span id="sys-link">connecting</span>
+    <span class="clock num" id="clock"></span>
   </div>
-  <span class="pill" id="b-plc"><i></i><span>PLC &hellip;</span></span>
-  <span class="pill" id="b-io"><i></i><span>Outputs &hellip;</span></span>
-  <span class="pill" id="b-field"><i></i><span>Field I/O &hellip;</span></span>
-  <span class="spacer"></span>
-  <span class="pill" id="b-conn"><i></i><span>connecting</span></span>
-</header>
+</div>
+
+<section class="alarms" aria-label="Alarm summary">
+  <div class="alarms-head">
+    <h2>Alarms</h2>
+    <div class="counts" id="alarm-counts"></div>
+    <span class="note">click a row to acknowledge &middot; kept in this browser</span>
+    <button id="ack-all">Acknowledge all</button>
+  </div>
+  <div class="alarm-list"><table><tbody id="alarm-rows"></tbody></table></div>
+</section>
 
 <main>
   <div class="col">
-  <section class="panel">
-    <div class="panel-head"><h2>Line</h2><span class="sub">live from the plant simulator &middot; the PLC sees only its I/O</span></div>
-    <svg id="belt" viewBox="0 0 1000 300" role="img" aria-label="Conveyor line">
-      <defs>
-        <linearGradient id="box" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="#e2bd84"/><stop offset=".55" stop-color="#c99a5b"/><stop offset="1" stop-color="#a87a40"/>
-        </linearGradient>
-        <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="#5b6b7c"/><stop offset=".5" stop-color="#36424f"/><stop offset="1" stop-color="#1f2832"/>
-        </linearGradient>
-        <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="#16202c"/><stop offset="1" stop-color="#0a0f16"/>
-        </linearGradient>
-        <radialGradient id="drum" cx=".35" cy=".35" r=".7">
-          <stop offset="0" stop-color="#8fa1b3"/><stop offset=".6" stop-color="#4a5868"/><stop offset="1" stop-color="#262f39"/>
-        </radialGradient>
-        <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-        </filter>
-        <filter id="shadow" x="-20%" y="-20%" width="140%" height="160%">
-          <feDropShadow dx="0" dy="3" stdDeviation="2.5" flood-color="#000" flood-opacity=".5"/>
-        </filter>
-        <clipPath id="belt-clip"><rect x="150" y="170" width="740" height="14" rx="7"/></clipPath>
-        <pattern id="hatch" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-          <rect width="10" height="10" fill="#3b2a06"/><rect width="5" height="10" fill="#5a4310"/>
-        </pattern>
-      </defs>
+    <section class="panel">
+      <h2>Process <small>live from the plant simulator; the PLC sees only its I/O</small></h2>
+      <svg id="pg" viewBox="0 0 1000 250" role="img" aria-label="Conveyor C1 process graphic">
+        <!-- infeed accumulation and release gate -->
+        <text class="lbl" x="40" y="40">Infeed</text>
+        <rect class="thin" x="40" y="52" width="104" height="96"/>
+        <g id="queue"></g>
+        <text class="lbl" x="40" y="168">waiting</text>
+        <text class="v" id="v-queue" x="144" y="168" text-anchor="end">&ndash;</text>
 
-      <!-- floor -->
-      <rect x="0" y="250" width="1000" height="50" fill="url(#floor)"/>
-      <line x1="0" y1="250" x2="1000" y2="250" stroke="rgba(148,178,210,.18)"/>
-
-      <!-- stack light -->
-      <g transform="translate(26,0)">
-        <rect x="6" y="96" width="4" height="154" fill="url(#steel)"/>
-        <rect x="-2" y="246" width="20" height="5" rx="2" fill="#2a3440"/>
-        <rect x="-4" y="22" width="24" height="6" rx="3" fill="#2a3440"/>
-        <rect class="lamp" id="lamp-red" x="-3" y="28" width="22" height="30" rx="3" fill="#3a1414"/>
-        <rect class="lamp" id="lamp-green" x="-3" y="60" width="22" height="30" rx="3" fill="#102a1a"/>
-        <rect x="-4" y="90" width="24" height="7" rx="2" fill="#2a3440"/>
-        <text class="scene-text" x="8" y="14" text-anchor="middle">LAMPS</text>
-      </g>
-
-      <!-- infeed table and queue -->
-      <g>
-        <rect x="56" y="170" width="84" height="10" rx="3" fill="url(#steel)"/>
-        <g fill="#6b7b8c"><circle cx="64" cy="175" r="3"/><circle cx="80" cy="175" r="3"/><circle cx="96" cy="175" r="3"/><circle cx="112" cy="175" r="3"/><circle cx="128" cy="175" r="3"/></g>
-        <rect x="64" y="180" width="5" height="70" fill="#26303b"/><rect x="126" y="180" width="5" height="70" fill="#26303b"/>
-        <g id="queue" filter="url(#shadow)"></g>
-        <text class="scene-text" x="98" y="270" text-anchor="middle">INFEED</text>
-        <text class="scene-text" id="q-count" x="98" y="285" text-anchor="middle"></text>
-      </g>
-
-      <!-- release gate -->
-      <g transform="translate(142,0)">
-        <rect x="-3" y="186" width="10" height="20" rx="2" fill="#26303b"/>
-        <rect id="gate-bar" x="0" y="124" width="5" height="48" rx="2" fill="#ef4444"/>
-        <text class="scene-text" x="3" y="114" text-anchor="middle" font-size="10">GATE</text>
-      </g>
-
-      <!-- main conveyor frame -->
-      <g fill="#26303b">
-        <rect x="200" y="194" width="8" height="56"/><rect x="516" y="194" width="8" height="56"/><rect x="832" y="194" width="8" height="56"/>
-        <rect x="192" y="246" width="24" height="5" rx="2"/><rect x="508" y="246" width="24" height="5" rx="2"/><rect x="824" y="246" width="24" height="5" rx="2"/>
-        <rect x="204" y="226" width="632" height="4" fill="#1c242d"/>
-      </g>
-
-      <!-- belt: body, moving cleats, side rail -->
-      <rect x="150" y="170" width="740" height="14" rx="7" fill="#1b232c"/>
-      <g clip-path="url(#belt-clip)">
-        <g id="cleats" class="cleats" stroke="#2f3b48" stroke-width="3">
-          <path id="cleat-path"/>
+        <g id="gate">
+          <rect id="gate-sym" class="eq" x="152" y="92" width="10" height="56"/>
+          <text class="tag" x="157" y="82" text-anchor="middle">Y3</text>
+          <text class="lbl" x="157" y="190" text-anchor="middle">release</text>
+          <text class="v" id="v-gate" x="157" y="206" text-anchor="middle">&ndash;</text>
         </g>
-        <rect x="150" y="170" width="740" height="3" fill="rgba(255,255,255,.06)"/>
-      </g>
-      <rect x="150" y="183" width="740" height="12" rx="3" fill="url(#steel)"/>
-      <rect x="150" y="183" width="740" height="1.5" fill="rgba(255,255,255,.18)"/>
 
-      <!-- drums -->
-      <g><circle cx="158" cy="177" r="15" fill="url(#drum)" stroke="#11171e" stroke-width="2"/>
-         <g class="spin drum" style="transform-origin:158px 177px" stroke="#1d252e" stroke-width="2.5">
-           <line x1="158" y1="165" x2="158" y2="189"/><line x1="146" y1="177" x2="170" y2="177"/></g>
-         <circle cx="158" cy="177" r="3" fill="#11171e"/></g>
-      <g><circle cx="882" cy="177" r="15" fill="url(#drum)" stroke="#11171e" stroke-width="2"/>
-         <g class="spin drum" style="transform-origin:882px 177px" stroke="#1d252e" stroke-width="2.5">
-           <line x1="882" y1="165" x2="882" y2="189"/><line x1="870" y1="177" x2="894" y2="177"/></g>
-         <circle cx="882" cy="177" r="3" fill="#11171e"/></g>
+        <!-- belt C1 -->
+        <text class="lbl" x="180" y="40">C1 belt</text>
+        <rect id="belt" class="eq" x="178" y="150" width="676" height="14" rx="7"/>
+        <circle class="eq" cx="185" cy="157" r="11"/>
+        <circle class="eq" cx="847" cy="157" r="11"/>
+        <g id="totes"></g>
 
-      <!-- drive: gear motor under the head drum -->
-      <g>
-        <line x1="882" y1="177" x2="846" y2="221" stroke="#11171e" stroke-width="5" stroke-linecap="round"/>
-        <rect x="760" y="204" width="78" height="34" rx="6" fill="url(#steel)" stroke="#11171e"/>
-        <g stroke="rgba(0,0,0,.35)" stroke-width="2"><line x1="772" y1="208" x2="772" y2="234"/><line x1="780" y1="208" x2="780" y2="234"/><line x1="788" y1="208" x2="788" y2="234"/><line x1="796" y1="208" x2="796" y2="234"/></g>
-        <circle cx="846" cy="221" r="10" fill="url(#drum)" stroke="#11171e"/>
-        <g class="spin drum" style="transform-origin:846px 221px" stroke="#1d252e" stroke-width="2"><line x1="846" y1="213" x2="846" y2="229"/></g>
-        <circle id="motor" class="lamp" cx="818" cy="221" r="6" fill="#2a333d" stroke="#11171e"/>
-        <text x="799" y="225" font-size="11" font-weight="700" fill="#c9d4df" text-anchor="middle">M1</text>
-      </g>
-      <g transform="translate(704,262)">
-        <rect class="chip" x="0" y="-12" width="140" height="24" rx="12"/>
-        <circle id="motor-dot" cx="14" cy="0" r="4" fill="#4c5b6b"/>
-        <text id="motor-text" x="26" y="4" font-size="12" fill="#e3ebf3">motor stopped</text>
-      </g>
+        <!-- photo-eyes -->
+        <g id="eye-in">
+          <path id="eye-in-sym" class="eq" d="M-7 92 h14 l-7 12 z"/>
+          <line class="beam" x1="0" y1="104" x2="0" y2="150"/>
+          <text class="tag" x="0" y="70" text-anchor="middle">PE1</text>
+          <text class="lbl" x="0" y="84" text-anchor="middle" id="eye-in-txt">clear</text>
+          <g class="ind-slot" transform="translate(12,90)"></g>
+        </g>
+        <g id="eye-out">
+          <path id="eye-out-sym" class="eq" d="M-7 92 h14 l-7 12 z"/>
+          <line class="beam" x1="0" y1="104" x2="0" y2="150"/>
+          <text class="tag" x="0" y="70" text-anchor="middle">PE2</text>
+          <text class="lbl" x="0" y="84" text-anchor="middle" id="eye-out-txt">clear</text>
+          <g class="ind-slot" transform="translate(12,90)"></g>
+        </g>
 
-      <g id="totes"></g>
+        <!-- drive -->
+        <line class="thin" x1="847" y1="168" x2="847" y2="196"/>
+        <circle id="motor" class="eq" cx="847" cy="210" r="15"/>
+        <text id="motor-m" x="847" y="215" text-anchor="middle" font-size="14" font-weight="600">M</text>
+        <text class="tag" x="824" y="206" text-anchor="end">M1</text>
+        <text class="lbl" x="824" y="221" text-anchor="end" id="motor-txt">stopped</text>
+        <g id="motor-ind" transform="translate(865,186)"></g>
 
-      <!-- photo-eyes, in front of the totes so a blocked beam shows (moved into place by the script) -->
-      <g id="eye-in">
-        <rect x="-2" y="104" width="4" height="10" fill="#26303b"/>
-        <rect x="-9" y="92" width="18" height="13" rx="3" fill="#2a3440" stroke="#11171e"/>
-        <circle class="lamp eye-led" cx="0" cy="98.5" r="3" fill="#22c55e"/>
-        <line class="beam clear" x1="0" y1="114" x2="0" y2="170"/>
-        <text class="scene-text" x="0" y="84" text-anchor="middle">PE1 INFEED</text>
-      </g>
-      <g id="eye-out">
-        <rect x="-2" y="104" width="4" height="10" fill="#26303b"/>
-        <rect x="-9" y="92" width="18" height="13" rx="3" fill="#2a3440" stroke="#11171e"/>
-        <circle class="lamp eye-led" cx="0" cy="98.5" r="3" fill="#22c55e"/>
-        <line class="beam clear" x1="0" y1="114" x2="0" y2="170"/>
-        <text class="scene-text" x="0" y="84" text-anchor="middle">PE2 OUTFEED</text>
-      </g>
+        <!-- speed: analog indicator, 0..0.6 m/s, normal 0.45..0.55 -->
+        <g transform="translate(330,196)">
+          <text class="lbl" x="0" y="12">belt speed</text>
+          <rect x="80" y="2" width="180" height="12" fill="var(--panel2)" stroke="var(--line2)"/>
+          <rect x="215" y="2" width="30" height="12" fill="#c4c6c8"/>
+          <path id="speed-ptr" d="M80 16 l-5 8 h10 z" fill="var(--equip)"/>
+          <text class="tag" x="80" y="36" text-anchor="middle">0</text>
+          <text class="tag" x="230" y="36" text-anchor="middle">0.5</text>
+          <text class="tag" x="260" y="36" text-anchor="end">0.6</text>
+          <text class="v" id="v-speed" x="330" y="13" text-anchor="end">&ndash;</text>
+          <text class="lbl" x="334" y="13">m/s</text>
+        </g>
 
-      <!-- downstream conveyor -->
-      <g>
-        <rect id="ds" x="904" y="170" width="92" height="14" rx="4" fill="#1b232c"/>
-        <rect x="904" y="183" width="92" height="10" rx="3" fill="url(#steel)"/>
-        <rect x="944" y="193" width="7" height="57" fill="#26303b"/>
-        <rect id="ds-lamp" x="912" y="128" width="76" height="26" rx="13" fill="rgba(34,197,94,.15)" stroke="#22c55e"/>
-        <text id="ds-text" x="950" y="145" font-size="11.5" font-weight="700" text-anchor="middle" fill="#b7f7cf">READY</text>
-        <text class="scene-text" x="950" y="116" text-anchor="middle">DOWNSTREAM</text>
-      </g>
+        <!-- downstream C2 -->
+        <text class="lbl" x="880" y="40">C2 downstream</text>
+        <rect id="ds" class="eq" x="880" y="150" width="96" height="14"/>
+        <text class="v" id="v-ds" x="928" y="136" text-anchor="middle">&ndash;</text>
+        <text class="tag" x="928" y="120" text-anchor="middle">DI6</text>
 
-      <!-- speed -->
-      <g transform="translate(170,262)">
-        <rect class="chip" x="0" y="-12" width="108" height="24" rx="12"/>
-        <text id="speed" x="54" y="4" font-size="12" fill="#e3ebf3" text-anchor="middle" font-family="ui-monospace, Consolas, monospace">0.00 m/s</text>
-      </g>
+        <!-- delivered -->
+        <text class="lbl" x="880" y="196">delivered</text>
+        <text class="v" id="v-delivered" x="976" y="196" text-anchor="end">&ndash;</text>
+        <text class="lbl" x="880" y="214">per minute</text>
+        <text class="v" id="v-rate" x="976" y="214" text-anchor="end">&ndash;</text>
+      </svg>
+    </section>
 
-      <!-- fault / safe-state banner -->
-      <g id="banner" opacity="0">
-        <rect x="290" y="16" width="420" height="40" rx="20" stroke-width="1.5"/>
-        <path d="M318 46 l12 -21 l12 21 z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
-        <line x1="330" y1="32" x2="330" y2="39" stroke="#fff" stroke-width="2"/><circle cx="330" cy="42.5" r="1.2" fill="#fff"/>
-        <text id="fault-text" x="512" y="41" font-size="15" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing=".03em"></text>
-      </g>
-    </svg>
-
-    <div class="kpis">
-      <div class="kpi accent"><b id="c-delivered">0</b><span>totes delivered</span></div>
-      <div class="kpi"><b id="c-rate">&ndash;<small>/min</small></b><span>throughput, last minute</span></div>
-      <div class="kpi"><b id="c-onbelt">0</b><span>on the belt</span></div>
-      <div class="kpi"><b id="c-queue">0</b><span>waiting at infeed</span></div>
-      <div class="kpi"><b id="c-time">0<small>s</small></b><span>plant time</span></div>
-    </div>
-  </section>
-
-  <section class="panel">
-    <div class="panel-head">
-      <div><h2>Scan-cycle jitter</h2><div class="sub" style="color:var(--faint);font-size:12px">deviation of every scan interval from the period &middot; last 20 s &middot; right: distribution</div></div>
-      <div class="right"><div class="worst" id="s-worst">&ndash;</div><div class="worst-label">worst |deviation|, 20 s</div></div>
-    </div>
-    <div class="chart"><canvas id="jitter"></canvas><canvas id="hist"></canvas></div>
-    <div class="stats">
-      <div><span>period / priority</span><b id="s-period">&hellip;</b></div>
-      <div><span>min / max, last window</span><b id="s-minmax">&hellip;</b></div>
-      <div><span>std dev, last window</span><b id="s-sd">&hellip;</b></div>
-      <div><span>late / missed scans</span><b id="s-late">&hellip;</b></div>
-      <div><span>I/O exchange avg / max</span><b id="s-io">&hellip;</b></div>
-      <div><span>scans</span><b id="s-scans">&hellip;</b></div>
-      <div><span>controller pid</span><b id="s-pid">&hellip;</b></div>
-      <div><span>safe-state trips</span><b id="s-trips">&hellip;</b></div>
-    </div>
-  </section>
+    <section class="panel">
+      <h2>Scan interval <small>deviation of every 10 ms scan from its period, last 20 s; right: distribution</small>
+          <span class="right">worst <b class="val" id="s-worst">&ndash;</b></span></h2>
+      <div class="trend-wrap"><canvas id="trend"></canvas><canvas id="hist"></canvas></div>
+      <div class="stats">
+        <div><span>period, priority</span><b class="val" id="s-period">&ndash;</b></div>
+        <div><span>min / max, last window</span><b class="val" id="s-minmax">&ndash;</b></div>
+        <div><span>std deviation</span><b class="val" id="s-sd">&ndash;</b></div>
+        <div><span>late / missed scans</span><b class="val" id="s-late">&ndash;</b></div>
+        <div><span>I/O exchange avg / max</span><b class="val" id="s-io">&ndash;</b></div>
+        <div><span>scans</span><b class="val" id="s-scans">&ndash;</b></div>
+        <div><span>controller pid</span><b class="val" id="s-pid">&ndash;</b></div>
+        <div><span>safe-state trips</span><b class="val" id="s-trips">&ndash;</b></div>
+      </div>
+    </section>
   </div>
 
-  <section class="panel">
-    <div class="panel-head"><h2>Operator</h2></div>
-    <div class="ops">
-      <button class="pb pb-start" id="b-start" data-cmd="start">START</button>
-      <button class="pb pb-stop" data-cmd="stop">STOP</button>
-    </div>
-    <div class="estop-wrap" id="estop-wrap">
-      <div class="collar"><button class="mushroom" id="estop" data-cmd="estop">EMERGENCY<br>STOP</button></div>
-      <div class="estop-text"><b id="estop-title">E-stop chain closed</b><span id="estop-hint">Press to trip it. Latches until released.</span></div>
-    </div>
-    <p class="note">START acknowledges a fault; the next START runs the line. The buttons force field inputs in
-       plc-iomgr, as if pressed on the panel. A real e-stop is hard-wired.</p>
-
-    <div class="section">
-      <h2>Inject a plant fault</h2>
-      <div class="inject">
-        <button id="f-jam" data-cmd="jam"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="5" width="9" height="7" rx="1"/><path d="M13 4v8M11.5 2.5l3 3"/></svg><span>Jam a tote</span></button>
-        <button id="f-motor" data-cmd="motor"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg><span>Break the motor</span></button>
+  <div class="col side">
+    <section class="panel">
+      <h2>C1 Conveyor <small>faceplate</small></h2>
+      <div class="fp">
+        <div class="fp-state">
+          <span class="ind" id="fp-ind"></span>
+          <b id="fp-state">&ndash;</b>
+          <span class="sub" id="fp-sub"></span>
+          <span class="why" id="fp-why"></span>
+        </div>
+        <div class="cmds">
+          <button class="cmd" id="c-start" data-cmd="start">Start</button>
+          <button class="cmd" id="c-stop" data-cmd="stop">Stop</button>
+        </div>
+        <h3>Start conditions</h3>
+        <ul class="perm" id="perm"></ul>
+        <div class="kv">
+          <span>on the belt</span><b class="val" id="k-onbelt">&ndash;</b>
+          <span>plant time</span><b class="val" id="k-time">&ndash;</b>
+        </div>
       </div>
-    </div>
+    </section>
 
-    <div class="section">
-      <h2>I/O</h2>
-      <div id="io"></div>
-    </div>
-  </section>
+    <section class="panel sim">
+      <h2>Simulation and test <small>not an operator function</small></h2>
+      <div class="sim-body">
+        <button id="t-estop" data-cmd="estop">Trip e-stop</button>
+        <button id="t-jam" data-cmd="jam">Jam a tote</button>
+        <button id="t-motor" data-cmd="motor">Break motor</button>
+        <p>These act on the simulated field: an e-stop is hard-wired on a real line, not an HMI button.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>I/O <small>as the PLC sees it</small></h2>
+      <table class="io"><tbody id="io"></tbody></table>
+    </section>
+  </div>
 </main>
 
-<footer><b>QNX-PLC</b> &middot; scan task under SCHED_FIFO &middot; I/O through the <b>/dev/plc/io</b> resource manager &middot;
-  supervised by plc-super &middot; <span id="foot"></span></footer>
+<footer id="foot">QNX-PLC</footer>
 
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const SVGNS = "http://www.w3.org/2000/svg";
-const DI = ["Start pushbutton", "Stop pushbutton (NC)", "E-stop (NC)", "Motor running feedback",
-            "Photo-eye infeed", "Photo-eye outfeed", "Downstream ready"];
-const DQ = ["Motor run", "Lamp running", "Lamp fault", "Infeed release"];
-const BELT_X0 = 150, BELT_W = 740, TOTE_Y = 126, TOTE_H = 44, CLEAT = 24;
+const DI = ["Start pushbutton", "Stop pushbutton (NC)", "E-stop chain (NC)", "Motor running feedback",
+            "Photo-eye PE1 infeed", "Photo-eye PE2 outfeed", "Downstream C2 ready"];
+const DQ = ["Motor M1 run", "Lamp running", "Lamp fault", "Infeed release Y3"];
+const BELT_X0 = 185, BELT_W = 662, TOTE_Y = 108, TOTE_H = 40;
+const PRI_NAME = { 1: "priority 1", 2: "priority 2", 3: "priority 3" };
 
-let state = null;
-
-function badge(el, text, cls) {
-  el.querySelector("span").textContent = text;
-  el.className = "pill" + (cls ? " " + cls : "");
-}
-
-function bit(v, n) { return ((v >>> n) & 1) === 1; }
-
+const bit = (v, n) => ((v >>> n) & 1) === 1;
 function svg(tag, attrs) {
   const e = document.createElementNS(SVGNS, tag);
   for (const k in attrs) e.setAttribute(k, attrs[k]);
   return e;
 }
 
-// belt cleats: drawn once, moved by a CSS animation whose speed follows the belt
-(function () {
-  let d = "";
-  for (let x = BELT_X0 - CLEAT; x <= BELT_X0 + BELT_W + CLEAT; x += CLEAT) d += "M" + x + " 170v14";
-  $("cleat-path").setAttribute("d", d);
-})();
-
-// --- I/O list ---
-function drawIoTable(io) {
-  const t = $("io");
-  t.textContent = "";
-  const group = (name) => { const g = document.createElement("div"); g.className = "io-group"; g.textContent = name; t.appendChild(g); };
-  const row = (addr, name, on, out, forced) => {
-    const r = document.createElement("div"); r.className = "io-row";
-    const a = document.createElement("span"); a.className = "addr"; a.textContent = addr;
-    const l = document.createElement("span"); l.className = "led" + (on ? " on" : "") + (out ? " out" : "");
-    const n = document.createElement("span"); n.textContent = name;
-    r.append(a, l, n);
-    if (forced) { const f = document.createElement("span"); f.className = "forced"; f.textContent = "FORCED"; r.appendChild(f); }
-    t.appendChild(r);
-  };
-  group("Inputs");
-  DI.forEach((name, i) => row("DI" + i, name, io.ok && bit(io.di, i), false, io.ok && bit(io.force_mask, i)));
-  group("Outputs");
-  DQ.forEach((name, i) => row("DQ" + i, name, io.ok && bit(io.dq, i), true, false));
+// --- alarm indicator: red square 1, yellow triangle 2, orange diamond 3 ---
+function indicator(pri, blink) {
+  const shape = pri === 1 ? '<rect x="1.5" y="1.5" width="15" height="13" fill="var(--p1)" stroke="#1b1c1d"/>'
+              : pri === 2 ? '<path d="M9 1 L17 15 H1 Z" fill="var(--p2)" stroke="#1b1c1d"/>'
+              : '<path d="M9 0.5 L17 8 L9 15.5 L1 8 Z" fill="var(--p3)" stroke="#1b1c1d"/>';
+  const ty = pri === 2 ? 13 : 12;
+  return '<svg viewBox="0 0 18 16" class="' + (blink ? "blink" : "") + '" role="img" aria-label="' + PRI_NAME[pri] +
+         ' alarm">' + shape + '<text x="9" y="' + ty + '" text-anchor="middle" font-size="10" font-weight="700" ' +
+         'font-family="Arial" fill="' + (pri === 1 ? "#fff" : "#1b1c1d") + '">' + pri + "</text></svg>";
+}
+function placeIndicator(g, alarm) {            // an indicator inside the SVG process graphic
+  g.textContent = "";
+  if (!alarm) return;
+  const fo = svg("foreignObject", { x: 0, y: 0, width: 18, height: 16 });
+  const d = document.createElement("div");
+  d.innerHTML = indicator(alarm.pri, !alarm.acked);
+  fo.appendChild(d);
+  g.appendChild(fo);
 }
 
-// --- totes: one element per tote, keyed so it glides from poll to poll ---
-const totes = new Map();      // key -> element
+// --- alarms: derived from the PLC's state; acknowledged here, per browser ---
+const FAULTS = {
+  "emergency stop":    { pri: 1, tag: "C1-ESTOP", text: "Emergency stop: line stopped" },
+  "no motor feedback": { pri: 2, tag: "C1-M1",    text: "Motor M1 run command without running feedback" },
+  "jam at infeed":     { pri: 2, tag: "C1-PE1",   text: "Jam at infeed: PE1 blocked too long" },
+  "jam at outfeed":    { pri: 2, tag: "C1-PE2",   text: "Jam at outfeed: PE2 blocked too long" },
+  "field I/O lost":    { pri: 1, tag: "C1-IO",    text: "Field I/O lost: inputs ignored, line stopped" },
+};
+const alarms = new Map();     // tag -> { pri, tag, text, active, acked, t }
+
+function conditions(s) {
+  const io = s.io, out = [];
+  if (!io.ok) out.push({ pri: 1, tag: "IOMGR", text: "I/O manager plc-iomgr not answering" });
+  else {
+    if (io.state !== "RUN") out.push({ pri: 1, tag: "C1-SAFE", text: "Outputs in safe state: " + io.safe_reason });
+    if (!io.field_ok) out.push({ pri: 2, tag: "FIELD", text: "Field side (plc-sim) not exchanging I/O" });
+    else if (!bit(io.di, 2)) out.push({ pri: 1, tag: "DI2", text: "E-stop chain open" });
+  }
+  if (!s.scan.ok) out.push({ pri: 1, tag: "SCAN", text: "Scan task plc-scan not running" });
+  else if (s.scan.window.late > 0 || s.scan.window.missed > 0)
+    out.push({ pri: 3, tag: "SCAN-LATE", text: "Scan overrun: " + s.scan.window.late + " late, " + s.scan.window.missed + " missed in the last window" });
+  if (s.plc.ok && s.plc.state === "FAULT") {
+    const f = FAULTS[s.plc.fault] || { pri: 1, tag: "C1-FAULT", text: "Conveyor fault: " + s.plc.fault };
+    out.push(f);
+  }
+  return out;
+}
+
+function updateAlarms(s) {
+  const now = new Date();
+  const active = new Map(conditions(s).map((c) => [c.tag, c]));
+  active.forEach((c, tag) => {
+    const a = alarms.get(tag);
+    if (!a || !a.active) alarms.set(tag, { ...c, active: true, acked: false, t: now });
+    else a.text = c.text;
+  });
+  alarms.forEach((a, tag) => {
+    if (active.has(tag)) return;
+    if (a.acked) alarms.delete(tag); else a.active = false;    // returned to normal, still unacknowledged
+  });
+  drawAlarms();
+}
+
+function sortedAlarms() {
+  return [...alarms.values()].sort((a, b) => (a.acked - b.acked) || (a.pri - b.pri) || (b.t - a.t));
+}
+function alarmFor(tag) { return alarms.get(tag); }
+
+function drawAlarms() {
+  const rows = $("alarm-rows");
+  rows.textContent = "";
+  const list = sortedAlarms();
+  if (!list.length) {
+    rows.innerHTML = '<tr class="empty"><td>No active alarms</td></tr>';
+  }
+  for (const a of list) {
+    const tr = document.createElement("tr");
+    tr.className = (a.acked ? "" : "unack") + (a.active ? "" : " rtn");
+    const state = !a.active ? "returned, unacknowledged" : a.acked ? "acknowledged" : "unacknowledged";
+    tr.innerHTML = '<td><span class="ind">' + indicator(a.pri, !a.acked) + "</span></td>" +
+      '<td class="num">' + a.t.toLocaleTimeString([], { hour12: false }) + "</td>" +
+      "<td>" + a.tag + '</td><td class="desc"></td><td class="state">' + state + "</td>";
+    tr.querySelector(".desc").textContent = a.text;
+    tr.addEventListener("click", () => ack(a.tag));
+    rows.appendChild(tr);
+  }
+  const n = [1, 2, 3].map((p) => list.filter((a) => a.pri === p).length);
+  $("alarm-counts").innerHTML = n.map((c, i) =>
+    '<span><span class="ind">' + indicator(i + 1, false) + "</span>" + c + "</span>").join("");
+}
+
+function ack(tag) {
+  const a = alarms.get(tag);
+  if (!a) return;
+  if (a.active) a.acked = true; else alarms.delete(tag);
+  drawAlarms();
+  if (state) drawProcess(state);
+}
+$("ack-all").addEventListener("click", () => { [...alarms.keys()].forEach(ack); });
+
+// --- process graphic ---
+const totes = new Map();
 let simPid = 0, lastT = -1;
 
 function makeTote(w) {
-  const g = svg("g", { class: "tote", filter: "url(#shadow)" });
-  g.appendChild(svg("rect", { class: "box", x: 0, y: 0, width: w - 3, height: TOTE_H, rx: 3, fill: "url(#box)", stroke: "#6e5128", "stroke-width": 1.2 }));
-  g.appendChild(svg("rect", { x: 0, y: 0, width: w - 3, height: 7, rx: 2, fill: "rgba(255,255,255,.14)" }));
-  g.appendChild(svg("rect", { x: (w - 3) / 2 - 4, y: 0, width: 8, height: TOTE_H, fill: "rgba(240,215,160,.55)" }));
-  g.appendChild(svg("rect", { x: 8, y: 16, width: Math.min(22, w / 3), height: 14, rx: 1.5, fill: "#f3efe6", opacity: .85 }));
-  g.appendChild(svg("path", { d: "M11 21h" + Math.min(16, w / 3 - 6) + "M11 25h" + Math.min(10, w / 4), stroke: "#555", "stroke-width": 1.2 }));
+  const g = svg("g", { class: "tote" });
+  g.appendChild(svg("rect", { x: 0, y: 0, width: Math.max(w - 3, 4), height: TOTE_H }));
   return g;
 }
-
 function placeTote(el, px, animate) {
   if (!animate) el.style.transition = "none";
   el.style.transform = "translate(" + px.toFixed(1) + "px," + TOTE_Y + "px)";
   if (!animate) { void el.getBoundingClientRect(); el.style.transition = ""; }
 }
-
 function drawTotes(sim, scale) {
   const layer = $("totes");
-  if (!sim.ok || sim.pid !== simPid || sim.t < lastT) {   // plc-sim gone or restarted
+  if (!sim.ok || sim.pid !== simPid || sim.t < lastT) {
     totes.forEach((el) => el.remove());
     totes.clear();
     simPid = sim.ok ? sim.pid : 0;
   }
   lastT = sim.ok ? sim.t : -1;
   if (!sim.ok) return;
-
-  const w = sim.tote * scale;
-  const seen = new Set();
+  const w = sim.tote * scale, seen = new Set();
   sim.totes.forEach((front, i) => {
-    const key = sim.delivered + i;          // the lead tote is index 0; keys survive a delivery
+    const key = sim.delivered + i;
     seen.add(key);
     let el = totes.get(key);
     const px = BELT_X0 + front * scale - w;
     if (!el) { el = makeTote(w); layer.appendChild(el); totes.set(key, el); placeTote(el, px, false); }
     else placeTote(el, px, true);
-    el.classList.toggle("stuck", i === 0 && sim.jammed);
   });
   totes.forEach((el, key) => {
     if (seen.has(key)) return;
     totes.delete(key);
     el.style.transition = "transform .45s ease-in, opacity .45s";
-    el.style.transform = "translate(" + (BELT_X0 + BELT_W + 30) + "px," + TOTE_Y + "px)";
+    el.style.transform = "translate(" + (BELT_X0 + BELT_W + 40) + "px," + TOTE_Y + "px)";
     el.style.opacity = "0";
     setTimeout(() => el.remove(), 500);
   });
 }
-
 function drawQueue(n) {
   const q = $("queue");
   q.textContent = "";
-  const shown = Math.min(n, 6);
-  for (let i = 0; i < shown; i++) {
+  for (let i = 0; i < Math.min(n, 6); i++) {
     const col = i % 2, row = Math.floor(i / 2);
-    const g = svg("g", { transform: "translate(" + (66 + col * 36) + "," + (144 - row * 28) + ")" });
-    g.appendChild(svg("rect", { width: 32, height: 26, rx: 2, fill: "url(#box)", stroke: "#6e5128" }));
-    g.appendChild(svg("rect", { x: 12, width: 8, height: 26, fill: "rgba(240,215,160,.5)" }));
-    q.appendChild(g);
+    q.appendChild(svg("rect", { x: 48 + col * 48, y: 118 - row * 30, width: 42, height: 26, fill: "#f7f7f7", stroke: "var(--equip)", "stroke-width": 1.2 }));
   }
-  $("q-count").textContent = n > shown ? "+" + (n - shown) + " more" : "";
 }
 
-// --- throughput from the delivered count over the last minute of plant time ---
 let hist = [];
 function throughput(sim) {
   if (!sim.ok) { hist = []; return null; }
@@ -512,274 +486,248 @@ function throughput(sim) {
   return sim.t - t0 >= 5 ? (sim.delivered - d0) * 60 / (sim.t - t0) : null;
 }
 
-function drawLine(s) {
-  const io = s.io, sim = s.sim;
+function setOn(id, on) { $(id).setAttribute("class", "eq" + (on ? " on" : "")); }
+
+function drawProcess(s) {
+  const io = s.io, sim = s.sim, ok = io.ok;
   const scale = sim.ok ? BELT_W / sim.belt : BELT_W / 3;
   const x = (m) => BELT_X0 + m * scale;
-
   drawTotes(sim, scale);
   drawQueue(sim.ok ? sim.queue : 0);
+  $("v-queue").textContent = sim.ok ? sim.queue : "–";
 
-  const eye = (id, m, blocked) => {
+  const eye = (id, m, blocked, tag) => {
     const e = $(id);
     e.setAttribute("transform", "translate(" + x(m).toFixed(1) + ",0)");
-    e.querySelector(".beam").setAttribute("class", "beam " + (blocked ? "blocked" : "clear"));
-    e.querySelector(".eye-led").setAttribute("fill", blocked ? "#ef4444" : "#22c55e");
+    e.querySelector(".beam").setAttribute("class", "beam" + (blocked ? " blocked" : ""));
+    setOn(id + "-sym", blocked);
+    $(id + "-txt").textContent = blocked ? "blocked" : "clear";
+    placeIndicator(e.querySelector(".ind-slot"), alarmFor(tag));
   };
-  eye("eye-in", sim.ok ? sim.pe_in : 0.3, io.ok && bit(io.di, 4));
-  eye("eye-out", sim.ok ? sim.pe_out : 2.9, io.ok && bit(io.di, 5));
+  eye("eye-in", sim.ok ? sim.pe_in : 0.3, ok && bit(io.di, 4), "C1-PE1");
+  eye("eye-out", sim.ok ? sim.pe_out : 2.9, ok && bit(io.di, 5), "C1-PE2");
 
-  // belt and drums move with the measured speed
   const speed = sim.ok ? sim.speed : 0;
-  const pxs = speed * scale;
-  const moving = pxs > 1;
-  const cleats = $("cleats");
-  if (moving) cleats.style.animationDuration = (CLEAT / pxs).toFixed(3) + "s";
-  cleats.style.animationPlayState = moving ? "running" : "paused";
-  document.querySelectorAll(".drum").forEach((d) => {
-    if (moving) d.style.animationDuration = (94 / pxs).toFixed(3) + "s";
-    d.style.animationPlayState = moving ? "running" : "paused";
-  });
+  setOn("belt", speed > 0.01);
+  $("v-speed").textContent = sim.ok ? speed.toFixed(2) : "–";
+  $("speed-ptr").setAttribute("transform", "translate(" + (Math.min(speed, 0.6) / 0.6 * 180).toFixed(1) + ",0)");
 
-  const motorCmd = io.ok && bit(io.dq, 0), motorFb = io.ok && bit(io.di, 3);
-  const mcol = motorFb ? "#22c55e" : motorCmd ? "#f59e0b" : "#4c5b6b";
-  $("motor").setAttribute("fill", motorFb ? "#22c55e" : motorCmd ? "#f59e0b" : "#2a333d");
-  $("motor").setAttribute("filter", motorFb || motorCmd ? "url(#glow)" : "");
-  $("motor-dot").setAttribute("fill", mcol);
-  $("motor-text").textContent = motorFb ? "motor running" : motorCmd ? "no feedback!" : "motor stopped";
+  const cmd = ok && bit(io.dq, 0), fb = ok && bit(io.di, 3);
+  setOn("motor", fb);
+  $("motor-m").setAttribute("fill", fb ? "#fff" : "var(--text)");
+  $("motor-txt").textContent = fb ? "running" : cmd ? "no feedback" : "stopped";
+  placeIndicator($("motor-ind"), alarmFor("C1-M1"));
 
-  const release = io.ok && bit(io.dq, 3);
-  $("gate-bar").setAttribute("fill", release ? "#22c55e" : "#ef4444");
-  $("gate-bar").style.transform = release ? "translateY(40px)" : "";
-  $("speed").textContent = speed.toFixed(2) + " m/s";
+  const release = ok && bit(io.dq, 3);
+  setOn("gate-sym", release);
+  $("v-gate").textContent = ok ? (release ? "open" : "closed") : "–";
 
-  const ready = io.ok && bit(io.di, 6);
-  $("ds-lamp").setAttribute("fill", ready ? "rgba(34,197,94,.15)" : "url(#hatch)");
-  $("ds-lamp").setAttribute("stroke", ready ? "#22c55e" : "#f59e0b");
-  $("ds-text").textContent = ready ? "READY" : "BUSY";
-  $("ds-text").setAttribute("fill", ready ? "#b7f7cf" : "#ffe0a8");
+  const ready = ok && bit(io.di, 6);
+  setOn("ds", ready);
+  $("v-ds").textContent = ok ? (ready ? "ready" : "busy") : "–";
 
-  const green = io.ok && bit(io.dq, 1), red = io.ok && bit(io.dq, 2);
-  $("lamp-green").setAttribute("fill", green ? "#22c55e" : "#102a1a");
-  $("lamp-green").setAttribute("filter", green ? "url(#glow)" : "");
-  $("lamp-red").setAttribute("fill", red ? "#ef4444" : "#3a1414");
-  $("lamp-red").setAttribute("filter", red ? "url(#glow)" : "");
-
-  const banner = $("banner");
-  if (s.plc.ok && s.plc.state === "FAULT") {
-    banner.setAttribute("class", "fault"); banner.setAttribute("opacity", 1);
-    $("fault-text").textContent = "FAULT: " + s.plc.fault.toUpperCase();
-  } else if (!io.ok || io.state !== "RUN") {
-    banner.setAttribute("class", "safe"); banner.setAttribute("opacity", 1);
-    $("fault-text").textContent = io.ok ? "OUTPUTS SAFE: " + io.safe_reason.toUpperCase() : "I/O MANAGER NOT RUNNING";
-  } else {
-    banner.setAttribute("class", ""); banner.setAttribute("opacity", 0);
-  }
-
-  $("c-delivered").textContent = sim.ok ? sim.delivered.toLocaleString() : "–";
+  $("v-delivered").textContent = sim.ok ? sim.delivered.toLocaleString() : "–";
   const rate = throughput(sim);
-  $("c-rate").innerHTML = (rate === null ? "–" : rate.toFixed(1)) + "<small>/min</small>";
-  $("c-onbelt").textContent = sim.ok ? sim.totes.length : "–";
-  $("c-queue").textContent = sim.ok ? sim.queue : "–";
-  $("c-time").innerHTML = sim.ok ? Math.floor(sim.t).toLocaleString() + "<small>s</small>" : "–";
+  $("v-rate").textContent = rate === null ? "–" : rate.toFixed(1);
+  $("k-onbelt").textContent = sim.ok ? sim.totes.length : "–";
+  $("k-time").textContent = sim.ok ? Math.floor(sim.t).toLocaleString() + " s" : "–";
 }
 
-function render(s) {
+// --- faceplate ---
+function drawFaceplate(s) {
+  const io = s.io, ok = io.ok;
+  let st = "NO CONTROL", sub = "", why = "", alarm = null;
+  if (!ok) { why = "I/O manager not answering"; alarm = alarmFor("IOMGR"); }
+  else if (!s.plc.ok) { sub = "outputs safe"; why = "reason: " + io.safe_reason; alarm = alarmFor("C1-SAFE"); }
+  else {
+    st = s.plc.state;
+    if (st === "FAULT") {
+      const f = FAULTS[s.plc.fault];
+      why = (f ? f.text : s.plc.fault) + ". Start acknowledges, the next start runs.";
+      alarm = alarmFor(f ? f.tag : "C1-FAULT");
+    } else if (st === "RUNNING") sub = bit(io.di, 6) ? "" : "paused for C2";
+  }
+  $("fp-state").textContent = st;
+  $("fp-sub").textContent = sub;
+  $("fp-why").textContent = why;
+  $("fp-ind").innerHTML = alarm ? indicator(alarm.pri, !alarm.acked) : "";
+  $("c-start").classList.toggle("active", s.plc.ok && st === "RUNNING");
+  $("c-stop").classList.toggle("active", s.plc.ok && st === "STOPPED");
+
+  const perms = [
+    ["E-stop chain closed", ok && bit(io.di, 2), "DI2"],
+    ["Stop button released", ok && bit(io.di, 1), "DI1"],
+    ["Field I/O exchanging", ok && io.field_ok, ""],
+    ["PLC in control of outputs", ok && io.state === "RUN", ""],
+    ["No fault latched", s.plc.ok && s.plc.state !== "FAULT", ""],
+  ];
+  $("perm").innerHTML = perms.map(([t, good, tag]) =>
+    '<li><span class="chk' + (good ? " ok" : "") + '"></span>' + t + '<span class="note">' + tag + "</span></li>").join("");
+}
+
+// --- I/O table ---
+function drawIo(io) {
+  const ok = io.ok;
+  const row = (addr, name, on, forced) =>
+    '<tr><td class="addr">' + addr + "</td><td>" + name + (forced ? '<span class="force" title="forced by plc-iomgr">F</span>' : "") +
+    '</td><td class="st val">' + (ok ? (on ? "1" : "0") : "–") + "</td></tr>";
+  let h = '<tr class="group"><td colspan="3">Inputs</td></tr>';
+  DI.forEach((n, i) => { h += row("DI" + i, n, ok && bit(io.di, i), ok && bit(io.force_mask, i)); });
+  h += '<tr class="group"><td colspan="3">Outputs</td></tr>';
+  DQ.forEach((n, i) => { h += row("DQ" + i, n, ok && bit(io.dq, i), false); });
+  $("io").innerHTML = h;
+}
+
+// --- simulation buttons follow the simulated plant ---
+function drawSim(s) {
   const io = s.io;
-  if (!s.plc.ok) badge($("b-plc"), "PLC: no controller", "warn");
-  else if (s.plc.state === "RUNNING") badge($("b-plc"), "PLC: RUNNING", "ok");
-  else if (s.plc.state === "FAULT") badge($("b-plc"), "PLC: FAULT – " + s.plc.fault, "bad");
-  else badge($("b-plc"), "PLC: " + s.plc.state, "");
-  if (!io.ok) badge($("b-io"), "I/O manager: not running", "bad");
-  else if (io.state === "RUN") badge($("b-io"), "Outputs: live", "ok");
-  else badge($("b-io"), "Outputs: SAFE (" + io.safe_reason + ")", "warn");
-  badge($("b-field"), io.ok && io.field_ok ? "Field I/O: OK" : "Field I/O: lost", io.ok && io.field_ok ? "ok" : "bad");
-
-  const estopLatched = io.ok && bit(io.force_mask, 2) && !bit(io.force_val, 2);
-  const eb = $("estop");
-  eb.dataset.cmd = estopLatched ? "estop_reset" : "estop";
-  eb.className = "mushroom" + (estopLatched ? " latched" : "");
-  eb.innerHTML = estopLatched ? "RELEASE" : "EMERGENCY<br>STOP";
-  $("estop-wrap").className = "estop-wrap" + (estopLatched ? " latched" : "");
-  $("estop-title").textContent = estopLatched ? "E-STOP TRIPPED" : "E-stop chain closed";
-  $("estop-hint").textContent = estopLatched ? "Click to release, then START twice." : "Press to trip it. Latches until released.";
-  $("b-start").classList.toggle("lit", s.plc.ok && s.plc.state === "RUNNING");
-
+  const estop = io.ok && bit(io.force_mask, 2) && !bit(io.force_val, 2);
+  const b = $("t-estop");
+  b.dataset.cmd = estop ? "estop_reset" : "estop";
+  b.textContent = estop ? "Reset e-stop" : "Trip e-stop";
+  b.classList.toggle("on", estop);
   const jam = s.sim.ok && s.sim.jammed, broken = s.sim.ok && s.sim.motor_broken;
-  $("f-jam").className = jam ? "on" : "";
-  $("f-jam").querySelector("span").textContent = jam ? "Clear the jam" : "Jam a tote";
-  $("f-motor").className = broken ? "on" : "";
-  $("f-motor").querySelector("span").textContent = broken ? "Repair the motor" : "Break the motor";
+  $("t-jam").textContent = jam ? "Clear the jam" : "Jam a tote";
+  $("t-jam").classList.toggle("on", jam);
+  $("t-motor").textContent = broken ? "Repair motor" : "Break motor";
+  $("t-motor").classList.toggle("on", broken);
+}
 
-  drawLine(s);
-  drawIoTable(io);
-
-  const sc = s.scan;
+function drawScanStats(s) {
+  const sc = s.scan, io = s.io;
   if (sc.ok) {
-    const w = sc.window;
-    $("s-period").textContent = (sc.period_us / 1000) + " ms / FIFO " + sc.priority;
-    const sg = (v) => (v > 0 ? "+" : "") + v.toFixed(1);
+    const w = sc.window, sg = (v) => (v > 0 ? "+" : "") + v.toFixed(1);
+    $("s-period").textContent = sc.period_us / 1000 + " ms, FIFO " + sc.priority;
     $("s-minmax").textContent = sg(w.min_us) + " / " + sg(w.max_us) + " µs";
     $("s-sd").textContent = w.sd_us.toFixed(1) + " µs";
     $("s-late").textContent = w.late + " / " + w.missed;
     $("s-io").textContent = w.io_avg_us.toFixed(1) + " / " + w.io_max_us.toFixed(1) + " µs";
     $("s-scans").textContent = sc.scans.toLocaleString();
-    $("foot").textContent = "scan pid " + sc.pid + ", period " + (sc.period_us / 1000) + " ms, priority " + sc.priority;
+    $("sys-plc").textContent = "PLC scan " + sc.period_us / 1000 + " ms, priority " + sc.priority;
+    $("foot").textContent = "QNX-PLC on QNX 8.0 · scan pid " + sc.pid +
+      (sc.first_scan_s ? " · first scan " + sc.first_scan_s.toFixed(2) + " s after the kernel started" : "") +
+      (s.uptime_s ? " · up " + Math.floor(s.uptime_s / 60) + " min" : "");
   } else {
     ["s-period", "s-minmax", "s-sd", "s-late", "s-io", "s-scans"].forEach((id) => $(id).textContent = "–");
-    $("foot").textContent = "scan task not running";
+    $("sys-plc").textContent = "PLC scan not running";
   }
   $("s-pid").textContent = io.ok && io.controller_pid ? io.controller_pid : "none";
   $("s-trips").textContent = io.ok ? io.safe_trips : "–";
 }
 
-async function pollState() {
-  try {
-    const r = await fetch("/api/state", { cache: "no-store" });
-    state = await r.json();
-    render(state);
-    badge($("b-conn"), "live", "ok live");
-  } catch (e) {
-    badge($("b-conn"), "HMI server unreachable", "bad");
-  }
-  setTimeout(pollState, 150);
+let state = null;
+function render(s) {
+  updateAlarms(s);
+  drawProcess(s);
+  drawFaceplate(s);
+  drawIo(s.io);
+  drawSim(s);
+  drawScanStats(s);
 }
 
-// --- jitter chart ---
-const KEEP = 2000;       // 20 s at 10 ms
-let samples = [];
-let next = 0;
-let scanPid = 0;
-let lastKeep = KEEP;
+async function pollState() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(2000) });
+    state = await r.json();
+    render(state);
+    $("sys-link").textContent = "HMI link OK";
+    $("sys-link").className = "";
+  } catch (e) {
+    $("sys-link").textContent = "HMI link lost";
+    $("sys-link").className = "link-bad";
+  }
+  setTimeout(pollState, 200);
+}
+
+setInterval(() => { $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false }); }, 250);
+
+// --- scan interval trend ---
+let samples = [], next = 0, scanPid = 0, lastKeep = 2000;
 
 async function pollJitter() {
   try {
-    const r = await fetch("/api/jitter?since=" + next, { cache: "no-store" });
+    const r = await fetch("/api/jitter?since=" + next, { cache: "no-store", signal: AbortSignal.timeout(2000) });
     const j = await r.json();
-    if (j.pid !== scanPid || j.next < next) samples = [];   // plc-scan restarted
+    if (j.pid !== scanPid || j.next < next) samples = [];
     scanPid = j.pid;
     next = j.next;
     samples = samples.concat(j.us);
-    const keep = j.period_us ? Math.round(20e6 / j.period_us) : KEEP;
+    const keep = j.period_us ? Math.round(20e6 / j.period_us) : 2000;
     if (samples.length > keep) samples = samples.slice(samples.length - keep);
     lastKeep = keep;
-    drawJitter(keep);
-  } catch (e) { /* the state poll shows the connection */ }
+    drawTrend(keep);
+  } catch (e) { /* the state poll reports the link */ }
   setTimeout(pollJitter, 500);
 }
 
 function niceRange(v) {
-  const steps = [50, 100, 200, 500, 1000, 2000, 5000, 10000];
-  for (const s of steps) if (v <= s) return s;
+  for (const s of [100, 200, 500, 1000, 2000, 5000, 10000, 20000]) if (v <= s) return s;
   return Math.ceil(v / 10000) * 10000;
 }
-
 function fit(c) {
-  const dpr = window.devicePixelRatio || 1;
-  const W = c.clientWidth, H = c.clientHeight;
-  if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) {
-    c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
-  }
+  const dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
   const g = c.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
   return { g, W, H };
 }
 
-function drawJitter(keep) {
-  const { g, W, H } = fit($("jitter"));
-  const L = 58, R = 10, T = 12, B = 22;
+function drawTrend(keep) {
+  const { g, W, H } = fit($("trend"));
+  const L = 64, R = 10, T = 10, B = 22;
   let worst = 0, wi = -1;
   samples.forEach((v, i) => { if (Math.abs(v) > worst) { worst = Math.abs(v); wi = i; } });
-  const range = niceRange(Math.max(worst, 20));
+  const range = niceRange(Math.max(worst * 1.1, 50));
   const y = (v) => T + (H - T - B) * (0.5 - v / (2 * range));
   const x = (i) => L + (W - L - R) * (i + keep - samples.length) / Math.max(keep - 1, 1);
 
-  g.font = "11px ui-monospace, Consolas, monospace";
+  g.font = "11px Segoe UI, Arial, sans-serif";
   g.textBaseline = "middle";
   [-range, -range / 2, 0, range / 2, range].forEach((v) => {
-    g.strokeStyle = v === 0 ? "rgba(148,178,210,.35)" : "rgba(148,178,210,.10)";
-    g.setLineDash(v === 0 ? [] : [3, 4]);
-    g.beginPath(); g.moveTo(L, y(v)); g.lineTo(W - R, y(v)); g.stroke();
-    g.fillStyle = "#6f8193";
-    g.textAlign = "right";
-    g.fillText((v > 0 ? "+" : "") + v + " µs", L - 8, y(v));
+    g.strokeStyle = v === 0 ? "#8c8f92" : "#c9cacb";
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(L, Math.round(y(v)) + .5); g.lineTo(W - R, Math.round(y(v)) + .5); g.stroke();
+    g.fillStyle = "#4a4d50"; g.textAlign = "right";
+    g.fillText((v > 0 ? "+" : "") + v + " µs", L - 6, y(v));
   });
-  g.setLineDash([]);
   g.textAlign = "left"; g.fillText("−20 s", L, H - 9);
   g.textAlign = "right"; g.fillText("now", W - R, H - 9);
   if (!samples.length) return;
 
-  // filled waveform
-  const grad = g.createLinearGradient(0, T, 0, H - B);
-  grad.addColorStop(0, "rgba(56,189,248,.45)");
-  grad.addColorStop(0.5, "rgba(56,189,248,0)");
-  grad.addColorStop(1, "rgba(56,189,248,.45)");
-  g.beginPath();
-  g.moveTo(x(0), y(0));
-  samples.forEach((v, i) => g.lineTo(x(i), y(v)));
-  g.lineTo(x(samples.length - 1), y(0));
-  g.closePath();
-  g.fillStyle = grad;
-  g.fill();
-
-  g.save();
-  g.shadowColor = "rgba(56,189,248,.8)";
-  g.shadowBlur = 6;
-  g.strokeStyle = "#5cc8fa";
-  g.lineWidth = 1.2;
+  g.strokeStyle = "#0b2d72";
+  g.lineWidth = 1;
   g.beginPath();
   samples.forEach((v, i) => { if (i === 0) g.moveTo(x(i), y(v)); else g.lineTo(x(i), y(v)); });
   g.stroke();
-  g.restore();
-
-  // mark the worst interval
   if (wi >= 0) {
     const px = x(wi), py = y(samples[wi]);
-    g.fillStyle = "#f59e0b";
-    g.shadowColor = "#f59e0b"; g.shadowBlur = 10;
-    g.beginPath(); g.arc(px, py, 4, 0, 2 * Math.PI); g.fill();
-    g.shadowBlur = 0;
-    g.font = "600 11px ui-monospace, Consolas, monospace";
-    const label = (samples[wi] > 0 ? "+" : "") + samples[wi].toFixed(1) + " µs";
-    const tw = g.measureText(label).width;
-    const lx = Math.min(Math.max(px + 8, L + 2), W - R - tw - 2);
-    g.textAlign = "left";
-    g.fillText(label, lx, Math.min(Math.max(py + (samples[wi] > 0 ? 2 : -2), T + 8), H - B - 8));
+    g.strokeStyle = "#1b1c1d"; g.lineWidth = 1.2;
+    g.beginPath(); g.arc(px, py, 4, 0, 2 * Math.PI); g.stroke();
   }
-  $("s-worst").innerHTML = worst.toFixed(1) + "<small> µs</small>";
+  $("s-worst").textContent = (wi >= 0 && samples[wi] > 0 ? "+" : wi >= 0 ? "−" : "") + worst.toFixed(1) + " µs";
   drawHist(range, y);
 }
 
 function drawHist(range, y) {
-  const { g, W, H } = fit($("hist"));
-  const BINS = 48, counts = new Array(BINS).fill(0);
-  for (const v of samples) {
-    const b = Math.min(BINS - 1, Math.max(0, Math.floor((v + range) / (2 * range) * BINS)));
-    counts[b]++;
-  }
-  const max = Math.log10(1 + Math.max(...counts));
-  const binH = (y(-range) - y(range)) / BINS;
+  const { g, W } = fit($("hist"));
+  const BINS = 40, counts = new Array(BINS).fill(0);
+  for (const v of samples) counts[Math.min(BINS - 1, Math.max(0, Math.floor((v + range) / (2 * range) * BINS)))]++;
+  const max = Math.log10(1 + Math.max(...counts)), binH = (y(-range) - y(range)) / BINS;
+  g.fillStyle = "#6b6e71";
   for (let b = 0; b < BINS; b++) {
     if (!counts[b]) continue;
-    const len = (W - 12) * Math.log10(1 + counts[b]) / max;
-    const top = y(-range + (b + 1) * 2 * range / BINS);
-    const a = 0.35 + 0.65 * Math.log10(1 + counts[b]) / max;
-    g.fillStyle = "rgba(56,189,248," + a.toFixed(2) + ")";
-    g.fillRect(6, top + 0.5, len, Math.max(binH - 1, 1));
+    const len = (W - 10) * Math.log10(1 + counts[b]) / max;
+    g.fillRect(5, y(-range + (b + 1) * 2 * range / BINS) + .5, len, Math.max(binH - 1, 1));
   }
-  g.fillStyle = "#6f8193";
-  g.font = "10px ui-monospace, Consolas, monospace";
-  g.textAlign = "center";
-  g.fillText("log count", W / 2, H - 9);
 }
 
-window.addEventListener("resize", () => drawJitter(lastKeep));
+window.addEventListener("resize", () => drawTrend(lastKeep));
 
 document.querySelectorAll("button[data-cmd]").forEach((b) => {
   b.addEventListener("click", async () => {
     try {
-      const r = await fetch("/api/cmd/" + b.dataset.cmd, { method: "POST", headers: { "X-HMI": "1" } });
+      const r = await fetch("/api/cmd/" + b.dataset.cmd, { method: "POST", headers: { "X-HMI": "1" }, signal: AbortSignal.timeout(3000) });
       if (!r.ok) { const j = await r.json(); alert(j.error || r.statusText); }
     } catch (e) { alert("HMI server unreachable"); }
   });

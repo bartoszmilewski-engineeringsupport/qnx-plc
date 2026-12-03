@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C1 Conveyor 3D - QNX-PLC</title>
+<!-- A live 3D view of the plant, for overview and commissioning. It shows,
+     it does not operate: commands are on the Operation page. -->
+<style>
+  :root { --screen: #c8c9ca; --panel: #dcdddd; --line: #a3a5a7; --text: #1b1c1d; --text2: #4a4d50;
+          --value: #0b2d72; --bar: #33373b; --bar-text: #e9eaeb; --p1: #e1251b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--screen); color: var(--text); }
+  body { display: flex; flex-direction: column; font: 13px/1.4 "Segoe UI", Arial, Helvetica, sans-serif; }
+  .titlebar { display: flex; align-items: stretch; height: 40px; flex: none; background: var(--bar); color: var(--bar-text); }
+  .titlebar .unit { display: flex; align-items: center; gap: 10px; padding: 0 16px; border-right: 1px solid #50555a; }
+  .titlebar .unit b { font-size: 15px; font-weight: 600; }
+  .titlebar .unit span { color: #a9adb1; }
+  .titlebar nav { display: flex; }
+  .titlebar nav a { display: flex; align-items: center; padding: 0 16px; color: #c9ccd0; text-decoration: none; border-right: 1px solid #50555a; }
+  .titlebar nav a:hover { background: #41464b; }
+  .titlebar nav a.here { background: var(--screen); color: var(--text); font-weight: 600; }
+  .titlebar .sys { margin-left: auto; display: flex; align-items: center; gap: 18px; padding: 0 16px; color: #c9ccd0; }
+  .titlebar .sys .link-bad { color: #fff; background: var(--p1); padding: 2px 8px; }
+  #view { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+  #view canvas { display: block; width: 100%; height: 100%; }
+  #labels { position: absolute; inset: 0; pointer-events: none; }
+  .label { position: absolute; left: 0; top: 0; padding: 1px 6px; font-size: 12px; color: var(--text);
+           background: rgba(230, 231, 231, .88); border: 1px solid var(--line); white-space: nowrap; }
+  .panel { position: absolute; left: 12px; top: 12px; width: 230px; background: rgba(220, 221, 221, .94); border: 1px solid var(--line); }
+  .panel h2 { margin: 0; padding: 5px 10px; font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--line); }
+  .panel .st { padding: 8px 10px 2px; font-size: 18px; font-weight: 600; }
+  .panel .why { padding: 0 10px 6px; color: var(--text2); min-height: 1.4em; }
+  .panel dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; margin: 0; padding: 6px 10px 8px; border-top: 1px solid var(--line); }
+  .panel dt { color: var(--text2); }
+  .panel dd { margin: 0; text-align: right; color: var(--value); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .panel .tools { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-top: 1px solid var(--line); }
+  .panel .note { padding: 6px 10px 8px; border-top: 1px solid var(--line); color: var(--text2); font-size: 12px; }
+  button { font: inherit; color: var(--text); background: #eeefef; border: 1px solid #8c8f92; padding: 3px 10px; cursor: pointer; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text2); }
+</style>
+</head>
+<body>
+<div class="titlebar">
+  <div class="unit"><b>C1 Conveyor</b><span>infeed to downstream C2</span></div>
+  <nav>
+    <a href="hmi.html">Operation</a>
+    <a class="here" href="plant3d.html">3D plant view</a>
+  </nav>
+  <div class="sys"><span id="link">connecting</span></div>
+</div>
+<div id="view">
+  <div id="loading">Loading the model&hellip;</div>
+  <div id="labels"></div>
+  <div class="panel">
+    <h2>C1 Conveyor</h2>
+    <div class="st" id="p-state">&ndash;</div>
+    <div class="why" id="p-why"></div>
+    <dl>
+      <dt>belt speed</dt><dd id="p-speed">&ndash;</dd>
+      <dt>on the belt</dt><dd id="p-onbelt">&ndash;</dd>
+      <dt>waiting at infeed</dt><dd id="p-queue">&ndash;</dd>
+      <dt>delivered</dt><dd id="p-delivered">&ndash;</dd>
+      <dt>PLC scan</dt><dd id="p-scan">&ndash;</dd>
+    </dl>
+    <div class="tools">
+      <label><input type="checkbox" id="show-labels" checked> labels</label>
+      <button id="reset-view">Reset view</button>
+    </div>
+    <div class="note">Live from the plant simulator. View only: operate the line from the Operation page.
+      Drag to turn, scroll to zoom.</div>
+  </div>
+</div>
+<script type="module" src="hmi/plant3d.js"></script>
+</body>
+</html>

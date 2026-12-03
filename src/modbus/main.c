@@ -7,12 +7,15 @@
  *
  * One thread, select() over up to -c clients; a client idle for 60 s is
  * dropped. It runs at a normal priority: the PLC never waits for it. There is
- * no login (Modbus has none): keep it on a trusted network.
+ * no login (Modbus has none): keep it on a trusted network. With -U it gives
+ * up root once the port is bound; plc-iomgr then lets it read and press
+ * START/STOP, nothing else (plc_access.h).
  *
- * Usage: plc-modbus [-p port] [-a address] [-c max_clients]
+ * Usage: plc-modbus [-p port] [-a address] [-c max_clients] [-U uid:gid]
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -28,6 +31,7 @@
 
 #include "hmi_api.h"
 #include "modbus.h"
+#include "plc_access.h"
 #include "plc_io.h"
 #include "plc_shm.h"
 
@@ -279,14 +283,17 @@ int main(int argc, char **argv)
     int port = MB_PORT;
     const char *addr = "0.0.0.0";
     int max = 8;
+    const char *drop_to = NULL;
+    uint32_t uid = 0, gid = 0;
     int c;
-    while ((c = getopt(argc, argv, "p:a:c:h")) != -1) {
+    while ((c = getopt(argc, argv, "p:a:c:U:h")) != -1) {
         switch (c) {
         case 'p': port = atoi(optarg); break;
         case 'a': addr = optarg; break;
         case 'c': max = atoi(optarg); break;
+        case 'U': drop_to = optarg; break;
         default:
-            fprintf(stderr, "usage: %s [-p port (502)] [-a address (0.0.0.0)] [-c max clients (8)]\n",
+            fprintf(stderr, "usage: %s [-p port (502)] [-a address (0.0.0.0)] [-c max clients (8)] [-U uid:gid]\n",
                     argv[0]);
             return EXIT_FAILURE;
         }
@@ -316,12 +323,17 @@ int main(int argc, char **argv)
         perror("listen");
         return EXIT_FAILURE;
     }
+    if (drop_to != NULL && (plc_parse_ids(drop_to, &uid, &gid) != 0 || setgroups(0, NULL) == -1 ||
+                            setgid((gid_t)gid) == -1 || setuid((uid_t)uid) == -1)) {
+        fprintf(stderr, "plc-modbus: dropping root to %s failed: %s\n", drop_to, strerror(errno));
+        return EXIT_FAILURE;
+    }
 
     static client_t clients[MAX_CLIENTS];
     for (int i = 0; i < MAX_CLIENTS; i++) {
         clients[i].fd = -1;
     }
-    printf("plc-modbus: Modbus TCP on %s:%d, up to %d clients\n", addr, port, max);
+    printf("plc-modbus: Modbus TCP on %s:%d, up to %d clients, uid %d\n", addr, port, max, (int)getuid());
     fflush(stdout);
 
     while (!g_stop) {

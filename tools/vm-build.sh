@@ -4,6 +4,7 @@
 # optionally run a shell command on the target with /tmp/plc on its PATH.
 #
 #   tools/vm-build.sh                                  test + build + deploy
+#   tools/vm-build.sh build                            test + build only
 #   tools/vm-build.sh sh 'plc-scan -i none -n 500'     ... then run on QNX
 #
 # Deploying stops any running plc-* programs on the target first.
@@ -24,6 +25,7 @@ git ls-files -z --cached --others --exclude-standard \
     | "${SSH[@]}" "$VM" "rm -rf ~/$DIR && mkdir -p ~/$DIR && tar xzf - -C ~/$DIR"
 
 "${SSH[@]}" "$VM" "source ~/qnx800/qnxsdp-env.sh >/dev/null && make -s -C ~/$DIR test all"
+[ "${1:-}" = build ] && exit 0
 
 CMD=
 if [ "${1:-}" = sh ]; then
@@ -37,7 +39,7 @@ REMOTE="bash -s -- $(printf '%q ' "${QNX_TARGET:-auto}" "${CMD:-none}")"
 set -euo pipefail
 target=$1; cmd=$2
 if [ "$target" = auto ]; then
-    target=$(sudo -n virsh net-dhcp-leases default | awk '/ipv4/ {print $5}' | cut -d/ -f1 | tail -1 || true)
+    target=$(sudo -n virsh net-dhcp-leases default | awk '/ipv4/ {print $1, $2, $5}' | sort | tail -1 | awk '{print $3}' | cut -d/ -f1 || true)
 fi
 if [ -z "$target" ]; then
     echo "no QNX target running (cd ~/qnxvm && mkqnximage --run=-h); built but not deployed"
@@ -61,8 +63,8 @@ ssh -n "${opts[@]}" root@"$target" \
          sleep 0.2; i=$((i+1))
      done
      mkdir -p /tmp/plc'
-scp -q "${opts[@]}" ~/qnx-plc/build/gcc_ntox86_64/plc-* ~/qnx-plc/tools/target/* root@"$target":/tmp/plc/
-ssh -n "${opts[@]}" root@"$target" 'chmod +x /tmp/plc/*'
+scp -q -r "${opts[@]}" ~/qnx-plc/build/gcc_ntox86_64/plc-* ~/qnx-plc/tools/target/* root@"$target":/tmp/plc/
+ssh -n "${opts[@]}" root@"$target" 'chmod +x /tmp/plc/plc-* /tmp/plc/*.sh'
 echo "deployed to $target:/tmp/plc"
 [ "$cmd" = none ] && exit 0
 ssh -n "${opts[@]}" root@"$target" "PATH=/tmp/plc:\$PATH; cd /tmp/plc; $cmd"
