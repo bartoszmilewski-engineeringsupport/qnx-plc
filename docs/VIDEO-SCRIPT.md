@@ -10,7 +10,10 @@ from a real site or employer. Target length 2:45, so there is room to breathe.
    `tools/build-image.sh boot`. Note the printed times.
 2. Open the tunnel and the pages on the PC: `http://localhost:8081/` (Operation)
    and `http://localhost:8081/plant3d.html` (3D view). Browser at 1920×1080,
-   zoom 100 %, bookmarks bar hidden.
+   zoom 100 %, bookmarks bar hidden. In the 3D view keep **labels** ticked:
+   the callouts name each part.
+   Switching to the 3D tab after it was hidden makes the totes jump to where
+   the line has them now: show the tab a few seconds before a 3D shot starts.
 3. Two terminals, large font (18 pt):
    - **A**: `ssh root@<target ip>` on the QNX target (via the build VM).
    - **B**: the build VM, in `~/qnx-plc`.
@@ -21,10 +24,10 @@ from a real site or employer. Target length 2:45, so there is room to breathe.
 
 | Time | Screen | Voice-over | Action |
 |---|---|---|---|
-| 0:00-0:12 | 3D view, line running (from a test take, cut in) | "This is QNX-PLC: a soft PLC for a conveyor, running on QNX 8.0. One computer, real-time scan, safe outputs." | Slow pan along the line with the ◀ ▶ arrows. |
+| 0:00-0:12 | 3D view, line running (from a test take, cut in) | "This is QNX-PLC: a soft PLC for a conveyor, running on QNX 8.0. One computer, real-time scan, safe outputs." | Start on the whole line with the callouts showing (C1, C2, PE1, PE2, M1, M2, Y3, operator station), then a slow pan with the ◀ ▶ arrows. |
 | 0:12-0:30 | Terminal B: `tools/build-image.sh boot` | "Power on. 4.2 seconds later the PLC is scanning and has the outputs. The line comes up stopped, on purpose: a machine must not start by itself." | Show the timing lines and the `plc-super` start log. |
 | 0:30-0:50 | Operation page, STOPPED, then START | "The operator screen follows ISA-101: grey, colour only for alarms. The start conditions are listed. START." | Click START; the totes move; the stack light goes green. |
-| 0:50-1:10 | 3D view | "The 3D view draws the same live data. Totes queue at the infeed against the stopper; the PLC drops it to release one tote at a time, measuring the belt's travel so every gap is the same. Both belts run at their measured speeds, the photo-eyes break, and the takeaway conveyor, driven by its own motor M2, carries the totes away." | Zoom in on the infeed (scroll on it): a new tote rolls in and closes up behind the queue, the yellow stopper drops, the front tote leaves, the stopper rises behind it. Then PE1; pan to the C1/C2 junction to show M1 and M2 with their cables in the tray, then to the end of C2 to show a tote fading out. |
+| 0:50-1:10 | 3D view | "The 3D view draws the same live data. Totes wait at the stopper; the PLC releases one at a time, measuring the belt's travel so every gap is the same. The totes ride the belts, the photo-eyes break, and the takeaway conveyor, with its own motor M2, carries them away." | Zoom in on the infeed (scroll on it): a new tote rolls in and closes up behind the queue, the yellow stopper drops, the front tote leaves, the stopper rises behind it. Then PE1, with the totes moving in step with the belt's splice marks at even gaps; pan to the C1/C2 junction, where the M1 and M2 callouts point at the two motors and their cables run in the tray, then to the end of C2 to show a tote fading out. |
 | 1:10-1:30 | Terminal A: `slay -s KILL plc-scan`, then Operation page | "Now I kill the controller. The I/O manager is a QNX resource manager: when the scan's connection closes, the outputs go off at once. The supervisor restarts it in about 220 milliseconds, and the line waits for START." | Show the alarm, the restart in the log, press START again. |
 | 1:30-1:48 | Terminal A: `slay -s USR1 plc-scan` | "A hang is worse than a crash: the process is alive but stops scanning. A watchdog timer pulse above the scan's priority catches it within 100 ms, the outputs go safe, and the supervisor kills and restarts it." | Show `watchdog: controller silent` in `/data/plc/plc-iomgr.log`. |
 | 1:48-2:05 | Operation page, Simulation and test panel, then 3D view | "Faults from the plant: the takeaway motor M2 fails. The belt C1 stops in the same scan, so no tote is pushed onto a belt that is not moving, and after one second without feedback the PLC latches a priority-2 alarm on M2. Repair, acknowledge, START." | Click "Break M2"; show C1 stopping, the alarm on M2 and its marker in the 3D view; click "Repair M2", START twice. ("Jam a tote" works the same way, if there is time.) |
@@ -65,3 +68,9 @@ same day (image with the enforced policy, boot 4.2 s, Modbus `check` 25 of
 - Gap control: totes leave the infeed 0.8 m apart (front to front), the
   same after every pause, and in the 3D view they ride the belt with its
   splice marks instead of sliding over it.
+- Callouts in the 3D view: every label sits off the line on a thin grey
+  leader with a dot on its part (C2, PE2, C1, PE1 and the operator station
+  above; M1, M2 and Y3 below), none covers a tote, and the **labels** box
+  hides the leaders too. Check the operator station callout at 1920×1080.
+- After the 3D tab has been in the background, all totes and the infeed
+  queue show at once where the line has them (no empty belt).
