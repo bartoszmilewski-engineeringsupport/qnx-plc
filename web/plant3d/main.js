@@ -28,6 +28,8 @@ const TRIM_T = 0.5, TRIM_FRAC = 0.08, TRIM_MIN = 0.004;
 // follows a sim clock running up to 1 % slow (a loaded target) but keeps the
 // least-delayed sample; each poll (every ~0.15 s) lifts it again.
 const CLOCK_DRIFT = 0.01;
+const RESYNC_GAP = 0.5;   // s without a frame: totes jump to the sim's x
+const ENTER_MAX = 1.6;    // m: a tote rolling in further off than this jumps
 const GATE_TIME = 0.15;                           // the stopper rises or drops in this time
 const FADE_FROM = C2_END - 0.1, FADE_TO = C2_END + 0.35;   // delivered totes fade out off the end of C2
 const PULLEY_R = 0.0495;
@@ -253,6 +255,11 @@ const beam = {};
 const sensorLed = {};
 const markers = {};
 const labels = [];
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SHOULDER = 22;            // px: the leader's level end, under the label
+const leaders = document.createElementNS(SVG_NS, "svg");
+leaders.id = "leaders";
+$("labels").prepend(leaders);
 
 new GLTFLoader().load("hmi/conveyor.glb", (gltf) => {
   const root = gltf.scene;
@@ -313,16 +320,36 @@ new GLTFLoader().load("hmi/conveyor.glb", (gltf) => {
   markers.ESTOP = marker(at("OP_Box", 0.42));
   markers.C1 = marker(new THREE.Vector3(1.5, 1.25, 0));
 
-  for (const [text, name, dy] of [["C1 belt conveyor", null, 0], ["PE1", "PE1_Sensor", 0.08], ["PE2", "PE2_Sensor", 0.08],
-                                  ["M1", "M1_Motor", 0.12], ["M2", "M2_Motor", 0.12], ["Y3 release", "Y3_Gate", -0.25],
-                                  ["C2", null, 0],
-                                  ["operator station", "OP_Box", 0.25]]) {
-    const pos = name ? at(name, dy) : text === "C2" ? new THREE.Vector3(3.8, 0.95, 0) : new THREE.Vector3(1.5, 1.02, 0);
+  // Callouts: each label sits away from the line on a thin leader with a dot
+  // on its part, so no label covers the equipment. The leader runs from the
+  // part to `head` (in the plant) and then a short shoulder on screen, the
+  // label at its end; dir: the shoulder goes right (1) or left (-1).
+  // Belts, eyes and the operator station are labelled above the line; the
+  // motors and the stopper below it, on the aisle side.
+  const side = Math.sign(at("M1_Motor", 0).z) || 1;     // the aisle side, where the motors are
+  const off = (p, dx, y, dz = 0) => new THREE.Vector3(p.x + dx, y, p.z + dz);
+  const callouts = [
+    ["C2", new THREE.Vector3(3.85, BELT_TOP, 0), (a) => off(a, -0.15, 1.5), 1],
+    ["PE2", at("PE2_Sensor", 0), (a) => off(a, -0.25, 1.55), 1],
+    ["C1 belt conveyor", new THREE.Vector3(1.5, BELT_TOP, 0), (a) => off(a, -0.3, 1.55), 1],
+    ["PE1", at("PE1_Sensor", 0), (a) => off(a, -0.25, 1.55), 1],
+    ["operator station", at("OP_Box", 0.1), (a) => off(a, -0.35, 1.65), 1],
+    ["M2", at("M2_Motor", 0), (a) => off(a, 0.1, 0.12, side * 0.3), -1],
+    ["M1", at("M1_Motor", 0), (a) => off(a, -0.15, 0.12, side * 0.3), 1],
+    ["Y3 release", at("Y3_Gate", 0), (a) => off(a, 0.5, 0.12, side * 0.55), -1],
+  ];
+  for (const [text, anchor, headOf, dir] of callouts) {
     const el = document.createElement("div");
     el.className = "label";
     el.textContent = text;
     $("labels").appendChild(el);
-    labels.push({ el, pos });
+    const line = document.createElementNS(SVG_NS, "polyline");
+    line.setAttribute("class", "leader");
+    const dot = document.createElementNS(SVG_NS, "circle");
+    dot.setAttribute("class", "leader-dot");
+    dot.setAttribute("r", "2.5");
+    leaders.append(line, dot);
+    labels.push({ el, line, dot, anchor, head: headOf(anchor), dir });
   }
   $("loading").remove();
 }, undefined, (e) => { $("loading").textContent = "Could not load the model: " + e.message; });
@@ -518,7 +545,11 @@ let blink = 0;
 
 function frame() {
   requestAnimationFrame(frame);   // first: one bad frame must not stop the view
-  const dt = Math.min(clock.getDelta(), 0.1);
+  const raw = clock.getDelta();
+  const dt = Math.min(raw, 0.1);
+  // No frames for a while (a hidden tab, a busy machine) while the polls
+  // went on: draw every tote where the sim has it now, with no roll-in.
+  const resync = raw > RESYNC_GAP;
   blink += dt;
   if (state && toteProto) {
     const io = state.io, sim = state.sim, ok = io.ok;
@@ -554,9 +585,12 @@ function frame() {
       const since = simNow !== null && t.simT !== null ? simNow - t.simT : (now - t.at) / 1000;
       const goal = t.target + v * Math.max(0, Math.min(since, 0.3));
       const err = goal - t.x;
-      // far behind (the page was hidden): no long chase; but a tote coming in
-      // off the infeed always rolls
-      if (Math.abs(err) > 0.5 && !t.entering) t.x = goal;
+      // far off (the page fell behind): no long chase; but a tote coming in
+      // off the infeed rolls, unless it is further off than the infeed is long
+      if (resync || (Math.abs(err) > 0.5 && !t.entering) || Math.abs(err) > ENTER_MAX) {
+        t.x = goal;
+        if (t.entering) { t.entering = false; setOpacity(t, 1); }
+      }
       else if (t.entering) t.x += (v + Math.max(-BLEND_MAX, Math.min(BLEND_MAX, err / BLEND_T))) * dt;
       else {
         // no trim on a stopped belt: a tote never creeps over it
@@ -586,6 +620,10 @@ function frame() {
     }
     // gone once faded out past the end; at most 3 (a slow or hidden page falls behind)
     while (leaving.length && (leaving[0].x > FADE_TO || leaving.length > 3)) dropTote(leaving.shift());
+    if (resync) {
+      while (leaving.length) dropTote(leaving.shift());   // stale: long gone
+      placeQueue();
+    }
 
     // waiting totes roll up to the stopper, or to the back of the tote ahead:
     // at most ROLL_SPEED, speeding up and slowing down at ROLL_ACC, so they
@@ -636,13 +674,22 @@ function frame() {
   // equipment labels
   if ($("show-labels").checked) {
     const w = view.clientWidth, h = view.clientHeight;
+    // screen position of a plant point, or null when it is behind the camera
+    const px = (p) => { v3.copy(p).project(camera); return v3.z < 1 ? [(v3.x + 1) / 2 * w, (1 - v3.y) / 2 * h] : null; };
+    leaders.style.display = "";
     for (const l of labels) {
-      v3.copy(l.pos).project(camera);
-      const vis = v3.z < 1;
-      l.el.style.display = vis ? "" : "none";
-      if (vis) l.el.style.transform = `translate(${((v3.x + 1) / 2 * w).toFixed(0)}px, ${((1 - v3.y) / 2 * h).toFixed(0)}px) translate(-50%, -100%)`;
+      const a = px(l.anchor), b = a && px(l.head);
+      const show = a && b ? "" : "none";
+      l.el.style.display = l.line.style.display = l.dot.style.display = show;
+      if (show) continue;
+      const c = [b[0] + l.dir * SHOULDER, b[1]];
+      l.line.setAttribute("points", [a, b, c].map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" "));
+      l.dot.setAttribute("cx", a[0].toFixed(1));
+      l.dot.setAttribute("cy", a[1].toFixed(1));
+      l.el.style.transform = `translate(${c[0].toFixed(0)}px, ${c[1].toFixed(0)}px) translate(${l.dir > 0 ? "2px" : "calc(-100% - 2px)"}, -50%)`;
     }
   } else {
+    leaders.style.display = "none";
     for (const l of labels) l.el.style.display = "none";
   }
 }
@@ -666,5 +713,7 @@ $("reset-view").addEventListener("click", () => {
   controls.target.set(1.85, 0.55, 0);
 });
 
+// for debugging from the browser console: the page's own tote state
+window.plant3d = { totes, queued, leaving, get simOff() { return simOff; }, get gateLift() { return gateLift; } };
 poll();
 frame();

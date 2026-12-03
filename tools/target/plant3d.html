@@ -25,6 +25,9 @@
   #view { position: relative; flex: 1; min-height: 0; overflow: hidden; }
   #view canvas { display: block; width: 100%; height: 100%; }
   #labels { position: absolute; inset: 0; pointer-events: none; }
+  #leaders { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  #leaders .leader { fill: none; stroke: #3a3f44; stroke-width: 1.25; stroke-linejoin: round; }
+  #leaders .leader-dot { fill: #3a3f44; }
   .label { position: absolute; left: 0; top: 0; padding: 1px 6px; font-size: 12px; color: var(--text);
            background: rgba(230, 231, 231, .88); border: 1px solid var(--line); white-space: nowrap; }
   .panel { position: absolute; left: 12px; top: 12px; width: 230px; background: rgba(220, 221, 221, .94); border: 1px solid var(--line); }
