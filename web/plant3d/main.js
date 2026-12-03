@@ -16,10 +16,21 @@ const BELT_TOP = 0.75;
 const C1_END = 3.0, C2_START = 3.16, C2_END = 4.46;
 const TOTE_LEN = 0.4;
 const TOTE_GAP = 0.45;   // tote length 0.4 m plus a 5 cm gap
-const QUEUE_FRONT = -0.075;                       // a waiting tote's front edge, just short of the gate
+const ROLL_SPEED = 0.4, ROLL_ACC = 1.0;           // waiting totes on the infeed rollers: m/s, m/s2
+// a belt tote closes a gap to the sim's x in about 3 x BLEND_T, at most
+// BLEND_MAX (m/s) faster or slower than the belt
+const BLEND_T = 0.1, BLEND_MAX = 0.3;
+const GATE_TIME = 0.15;                           // the stopper rises or drops in this time
 const FADE_FROM = C2_END - 0.1, FADE_TO = C2_END + 0.35;   // delivered totes fade out off the end of C2
 const PULLEY_R = 0.0495;
 const GATE_LIFT = 0.06;
+// Set from the model when it loads: the stopper blade's x, a tote's extent
+// from its front edge (the rim overhangs the walls), the infeed's upstream
+// end, and where a waiting tote's front edge stops: its nose just short of
+// the blade's upstream face, so no part of it is over the blade.
+const gate = { x0: -0.066, x1: -0.054 };
+const toteSpan = { back: -0.404, nose: 0.004 };
+let queueFront = -0.071, inStart = -1.0;
 const bit = (v, n) => ((v >>> n) & 1) === 1;
 const $ = (id) => document.getElementById(id);
 
@@ -260,6 +271,12 @@ new GLTFLoader().load("hmi/conveyor.glb", (gltf) => {
   parts.Y3_Gate.userData.y0 = parts.Y3_Gate.position.y;
 
   toteProto = parts.Tote;
+  const gb = new THREE.Box3().setFromObject(parts.Y3_Gate);
+  gate.x0 = gb.min.x; gate.x1 = gb.max.x;
+  const tb = new THREE.Box3().setFromObject(toteProto), tx = toteProto.getWorldPosition(new THREE.Vector3()).x;
+  toteSpan.back = tb.min.x - tx; toteSpan.nose = tb.max.x - tx;
+  queueFront = gate.x0 - toteSpan.nose - 0.001;
+  inStart = new THREE.Box3().setFromObject(parts.IN_Frame).min.x;
   toteProto.removeFromParent();
 
   // photo-eye beams, from the sensor to the reflector across the belt
@@ -306,7 +323,8 @@ new GLTFLoader().load("hmi/conveyor.glb", (gltf) => {
 const totes = new Map();       // key -> { obj, x }
 const leaving = [];            // delivered totes running out on C2
 const queued = [];
-let simPid = 0, lastT = -1, state = null;
+let simPid = 0, lastT = -1, lastQueue = -1, state = null;
+let gateLift = GATE_LIFT;
 
 function newTote() {
   const t = toteProto.clone();
@@ -314,43 +332,72 @@ function newTote() {
   return t;
 }
 
-// Fade a tote from opaque (f <= 0) to gone (f >= 1). It gets its own copies
-// of the materials the first time, so the other totes stay opaque; dropTote()
-// frees those copies.
-function fadeOut(t, f) {
-  if (f <= 0) return;
+// Show a tote at opacity a. Below 1 it gets its own copies of the materials,
+// so the other totes stay opaque; back at 1 (or in dropTote()) the copies are
+// freed and the shared materials put back. A page left open for days would
+// otherwise pile up GPU programs.
+function freeFade(t) {
+  if (!t.faded) return;
+  for (const f of t.faded) { f.mesh.material = f.shared; f.mesh.castShadow = true; f.mat.dispose(); }
+  t.faded = null;
+}
+function setOpacity(t, a) {
+  if (a >= 1) { freeFade(t); return; }
   if (!t.faded) {
     t.faded = [];
     t.obj.traverse((o) => {
       if (!o.isMesh) return;
-      o.material = o.material.clone();
-      o.material.transparent = true;
-      o.material.depthWrite = false;
+      const mat = o.material.clone();
+      mat.transparent = true;
+      mat.depthWrite = false;
+      t.faded.push({ mesh: o, shared: o.material, mat });
+      o.material = mat;
       o.castShadow = false;
-      t.faded.push(o.material);
     });
   }
-  const a = Math.max(0, 1 - f);
-  for (const m of t.faded) m.opacity = a;
+  for (const f of t.faded) f.mat.opacity = Math.max(0, a);
+}
+// Fade a tote from opaque (f <= 0) to gone (f >= 1).
+function fadeOut(t, f) {
+  if (f > 0) setOpacity(t, 1 - f);
 }
 
-// Take a leaving tote out of the scene and free the materials fadeOut() cloned
-// for it (only those: the others are shared with every tote). A page left open
-// for days would otherwise pile up GPU programs.
 function dropTote(t) {
   t.obj.removeFromParent();
-  if (t.faded) for (const m of t.faded) m.dispose();
-  t.faded = null;
+  freeFade(t);
+}
+
+// Waiting totes go nose to tail from the stopper back, TOTE_GAP apart, and
+// never past the back of a released tote still near the gate.
+function queueLimit() {
+  let x = Infinity;
+  totes.forEach((t) => { x = Math.min(x, t.x - TOTE_GAP); });
+  return x;
+}
+// Put the waiting totes in place at once (page load, sim restart, or the
+// queue changing by several at a time): no animation.
+function placeQueue() {
+  let limit = queueLimit();
+  for (const q of queued) {
+    q.x = Math.min(queueFront, limit);
+    q.v = 0;
+    q.obj.position.set(q.x, BELT_TOP, 0);
+    setOpacity(q, 1);
+    limit = q.x - TOTE_GAP;
+  }
 }
 
 function syncTotes(sim) {
   if (!toteProto) return;
+  let snap = false;
   if (!sim.ok || sim.pid !== simPid || sim.t < lastT) {
-    totes.forEach((t) => t.obj.removeFromParent());
+    totes.forEach(dropTote);
     totes.clear();
     simPid = sim.ok ? sim.pid : 0;
+    snap = true;
   }
   lastT = sim.ok ? sim.t : -1;
+  const now = performance.now();
   const seen = new Set();
   if (sim.ok) {
     sim.totes.forEach((front, i) => {
@@ -361,23 +408,40 @@ function syncTotes(sim) {
       if (!t) {
         // a released tote is the one that waited at the gate: it rolls on
         // from where it was drawn instead of a second copy appearing
+        // (frame() blends it over to the sim's x)
+        // A tote released before the page drew it waiting (arrival and
+        // release between two polls) comes in over the infeed the same way.
         const q = front < 0.3 ? queued.shift() : undefined;
-        t = q ? { obj: q.obj, x: q.x } : { obj: newTote(), x: front };
+        if (q) t = { obj: q.obj, x: q.x, faded: q.faded, entering: true };
+        else if (front < 0.3 && !snap) t = { obj: newTote(), x: inStart, entering: true };
+        else t = { obj: newTote(), x: front };
+        setOpacity(t, t.entering ? (t.x - inStart) / TOTE_LEN : 1);
         totes.set(key, t);
       }
       t.target = front;
+      t.at = now;
     });
   }
   totes.forEach((t, key) => {
     if (seen.has(key)) return;
     totes.delete(key);
-    if (sim.ok && t.x > C1_END - 0.6) leaving.push(t); else t.obj.removeFromParent();
+    if (sim.ok && t.x > C1_END - 0.6) leaving.push(t); else dropTote(t);
   });
-  // totes waiting on the infeed rollers, up to what fits; a new one joins
-  // at the far end and rolls up (frame() moves them)
+  // totes waiting on the infeed rollers, up to what fits. A new one comes in
+  // over the upstream end of the infeed, fading in, and rolls up behind the
+  // others (frame() moves them).
   const n = sim.ok ? Math.min(sim.queue, 2) : 0;
-  while (queued.length < n) queued.push({ obj: newTote(), x: QUEUE_FRONT - 2 * TOTE_GAP });
-  while (queued.length > n) queued.pop().obj.removeFromParent();
+  snap = snap || lastQueue < 0 || Math.abs(sim.queue - lastQueue) >= 2;
+  lastQueue = sim.ok ? sim.queue : -1;
+  while (queued.length < n) {
+    const behind = queued.length ? queued[queued.length - 1].x - TOTE_GAP : queueLimit();
+    const q = { obj: newTote(), x: Math.min(inStart, behind), v: 0 };
+    q.obj.position.set(q.x, BELT_TOP, 0);
+    setOpacity(q, 0);
+    queued.push(q);
+  }
+  while (queued.length > n) dropTote(queued.pop());
+  if (snap) placeQueue();
 }
 
 // --- state ---
@@ -453,9 +517,28 @@ function frame() {
     if (ok && bit(io.di, 3)) parts.M1_Fan.rotation.x += dt * 40;
     if (sim.ok && sim.motor2 === true && sim.motor2_broken !== true) parts.M2_Fan.rotation.x -= dt * 40;   // M2 is M1 turned round
 
+    // belt totes ride the belt between polls and close any gap to the sim's
+    // x (last poll plus the belt's travel since) smoothly. A released tote
+    // stays behind the stopper until the stopper is fully down.
+    // Totes keep TOTE_GAP to the one ahead (the map runs front to back).
+    const now = performance.now();
+    let beltAhead = Infinity;
     totes.forEach((t) => {
-      t.x += (t.target - t.x) * Math.min(1, dt * 7);
+      const behind = t.x <= queueFront + 1e-4;
+      const goal = t.target + speed * Math.min((now - t.at) / 1000, 0.3);
+      const err = goal - t.x;
+      // far behind (the page was hidden): no long chase; but a tote coming in
+      // off the infeed always rolls
+      if (Math.abs(err) > 0.5 && !t.entering) t.x = goal;
+      else t.x += (speed + Math.max(-BLEND_MAX, Math.min(BLEND_MAX, err / BLEND_T))) * dt;
+      if (behind && gateLift > 0) t.x = Math.min(t.x, queueFront);
+      t.x = Math.min(t.x, beltAhead - TOTE_GAP);
+      beltAhead = t.x;
       t.obj.position.set(t.x, BELT_TOP, 0);
+      if (t.entering) {
+        setOpacity(t, (t.x - inStart) / TOTE_LEN);
+        if (t.x > gate.x1 && Math.abs(goal - t.x) < 0.01) t.entering = false;   // caught up
+      }
     });
     // leaving[0] is the furthest along; a tote never closes up on the one ahead.
     // Across the gap it is pushed by C1 or pulled by C2; on C2 it moves with
@@ -471,18 +554,32 @@ function frame() {
     // gone once faded out past the end; at most 3 (a slow or hidden page falls behind)
     while (leaving.length && (leaving[0].x > FADE_TO || leaving.length > 3)) dropTote(leaving.shift());
 
-    // waiting totes roll up to the gate, or to the back of the tote ahead
-    let limit = totes.size ? Math.min(...[...totes.values()].map((t) => t.x)) - TOTE_LEN - 0.03 : Infinity;
+    // waiting totes roll up to the stopper, or to the back of the tote ahead:
+    // at most ROLL_SPEED, speeding up and slowing down at ROLL_ACC, so they
+    // ease in and never jump; a new one fades in as it comes onto the rollers
+    let limit = queueLimit();
     for (const q of queued) {
-      const goal = Math.min(QUEUE_FRONT, limit);
-      q.x = q.x < goal ? Math.min(goal, q.x + 0.4 * dt) : goal;
+      const goal = Math.min(queueFront, limit), d = goal - q.x;
+      if (d > 0) {
+        q.v = Math.min(q.v + ROLL_ACC * dt, ROLL_SPEED, Math.sqrt(2 * ROLL_ACC * d));
+        q.x = Math.min(goal, q.x + q.v * dt);
+      } else {
+        q.v = 0;                       // wait; never roll back
+      }
       q.obj.position.set(q.x, BELT_TOP, 0);
+      setOpacity(q, (q.x - inStart) / TOTE_LEN);
       limit = q.x - TOTE_GAP;
     }
 
+    // Y3 stopper: down while the release is on and while any tote is over
+    // the blade; it rises only once the tote has fully passed
     const release = ok && bit(io.dq, 3);
-    const gy = parts.Y3_Gate.userData.y0 + (release ? 0 : GATE_LIFT);
-    parts.Y3_Gate.position.y += (gy - parts.Y3_Gate.position.y) * Math.min(1, dt * 10);
+    // (a belt tote is a released one: the stopper waits for its back to clear)
+    let busy = queued.some((q) => q.x + toteSpan.nose > gate.x0 + 1e-4);
+    totes.forEach((t) => { busy = busy || t.x + toteSpan.back < gate.x1 + 0.002; });
+    const want = release || busy ? 0 : GATE_LIFT, step = GATE_LIFT / GATE_TIME * dt;
+    gateLift = want > gateLift ? Math.min(want, gateLift + step) : Math.max(want, gateLift - step);
+    parts.Y3_Gate.position.y = parts.Y3_Gate.userData.y0 + gateLift;
 
     parts.Lamp_Green.material.emissiveIntensity = ok && bit(io.dq, 1) ? 3 : 0;
     parts.Lamp_Red.material.emissiveIntensity = ok && bit(io.dq, 2) ? 3 : 0;

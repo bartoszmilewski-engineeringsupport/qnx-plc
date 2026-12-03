@@ -46,7 +46,7 @@ PE_X = (0.3, 2.9)
 TOTE = (0.40, 0.30, 0.20)
 C2_X0, C2_LEN = 3.16, 1.3
 TRAY_Y, TRAY_Z = FRAME_Y + 0.09, 0.40    # cable tray: centre y, bottom z
-TRAY_X = (-1.32, 2.95)
+TRAY_X = (-1.32, C2_X0 + 0.32)          # cabinet to just past M2, under C2's first leg
 CAB_X, CAB_Y = -1.45, FRAME_Y + 0.09      # control cabinet centre
 
 MATS = {}
@@ -681,7 +681,7 @@ def build():
     u = [-tw / 2, tw / 2, tw / 2, tw / 2 - tt, tw / 2 - tt, -tw / 2 + tt, -tw / 2 + tt, -tw / 2]
     v = [0, 0, th, th, tt, tt, th, th]
     add("Tray", bm_prism(list(zip(u, v)), TRAY_X[1] - TRAY_X[0], "x"), T(((TRAY_X[0] + TRAY_X[1]) / 2, TRAY_Y, TRAY_Z)), MATS["tray"])
-    for lx, ly in ((0.18, FRAME_Y), (1.5, FRAME_Y), (2.82, FRAME_Y), (-0.92, FRAME_Y), (-0.15, FRAME_Y)):
+    for lx, ly in ((0.18, FRAME_Y), (1.5, FRAME_Y), (2.82, FRAME_Y), (C2_X0 + 0.18, FRAME_Y), (-0.92, FRAME_Y), (-0.15, FRAME_Y)):
         w = 0.02 if lx > 0 else 0.0175
         add("Tray", bm_box((0.03, TRAY_Y + tw / 2 - ly - w - 0.004, 0.005)), T((lx, (ly + w + 0.004 + TRAY_Y + tw / 2) / 2, TRAY_Z - 0.0025)),
             MATS["zinc_plate"])
@@ -710,10 +710,10 @@ def build():
         cable(pts, material=MATS["cable_grey"])
     cable([(gx - 0.2, gy + 0.055, gz - 0.025), (gx - 0.2, gy + 0.085, gz - 0.05), (gx - 0.22, TRAY_Y + 0.02, 0.55),
            (gx - 0.25, TRAY_Y + 0.02, floor_z + 0.05)] + to_cabinet(gx - 0.3, 0.02, 2)[1:], r=0.005)
-    # M2: down from its terminal box, back under M1 into the end of the tray
-    cable([(m2x + 0.2, m2y + 0.055, m2z - 0.025), (m2x + 0.2, m2y + 0.088, m2z - 0.05), (m2x + 0.19, m2y + 0.1, 0.5),
-           (m2x - 0.02, TRAY_Y + 0.035, 0.46), (TRAY_X[1] - 0.04, TRAY_Y + 0.035, floor_z + 0.04)]
-          + to_cabinet(TRAY_X[1] - 0.12, 0.035, 5)[1:], r=0.005)
+    # M2: down from its terminal box, outside the motor, into the tray below it
+    cable([(m2x + 0.2, m2y + 0.055, m2z - 0.025), (m2x + 0.2, m2y + 0.088, m2z - 0.05), (m2x + 0.19, m2y + 0.1, 0.53),
+           (m2x + 0.18, TRAY_Y + 0.055, 0.495), (m2x + 0.17, TRAY_Y + 0.035, floor_z + 0.03)]
+          + to_cabinet(m2x + 0.12, 0.035, 5)[1:], r=0.005)
     cable([(GX, 0.17, BELT_TOP - 0.22), (GX, 0.2, BELT_TOP - 0.27), (-0.05, TRAY_Y - 0.01, floor_z + 0.06)]
           + to_cabinet(-0.07, 0.005, 3)[1:])
     # operator station: down inside its stand, then under a floor ramp to the cabinet
