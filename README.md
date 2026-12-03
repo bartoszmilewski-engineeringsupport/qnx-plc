@@ -216,9 +216,15 @@ blender -b --factory-startup --python-exit-code 1 -P model/build_conveyor.py -- 
 ```
 
 It is made at real size (3.0 m belt, 0.45 m wide, top at 0.75 m; 600 × 400 ×
-200 mm totes), 143 objects, about 14,000 triangles, 430 KB. Moving parts
-have fixed names (`C1_PulleyHead`, `Y3_Gate`, `Lamp_Green`, ...) that the
-page looks up; the list is at the top of the script.
+200 mm totes), 77 objects, about 33,000 triangles, 1.3 MB. The parts are
+the ones a real line has: slotted aluminium profiles with end caps, bolted
+leg brackets and levelling feet, flange bearings, return rollers, ribbed
+totes, a geared motor with a nameplate, and the sensor and valve cables run
+in a tray to the control cabinet. Parts of one material are merged into one
+object, so the page draws few objects. Moving parts have fixed names
+(`C1_PulleyHead`, `Y3_Gate`, `Lamp_Green`, ...) that the page looks up; the
+list is at the top of the script. The page adds ambient occlusion (three.js
+GTAO) and a concrete floor drawn in code, so neither is a file to load.
 
 The page's script is `web/plant3d/main.js`, bundled with three.js into one
 file so the target needs no internet:

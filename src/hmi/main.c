@@ -39,7 +39,7 @@
 #define JITTER_MAX  1000     /* intervals per /api/jitter answer */
 #define REQ_DEADLINE_MS 1000   /* a whole request must arrive within this */
 #define REPLY_DEADLINE_MS 1000 /* and an API reply must be sent within this */
-#define FILE_DEADLINE_MS 5000  /* a page, script or model (1.1 MB in all) */
+#define FILE_DEADLINE_MS 5000  /* a page, script or model (2 MB in all) */
 
 static volatile sig_atomic_t g_stop;
 static const char *g_dir = "/tmp/plc";

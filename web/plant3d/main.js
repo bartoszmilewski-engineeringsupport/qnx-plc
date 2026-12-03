@@ -7,6 +7,10 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 const BELT_TOP = 0.75;
 const C1_END = 3.0, C2_START = 3.16, C2_END = 4.46;
@@ -22,6 +26,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;   // once per frame, in frame(), not again for the AO pass
 renderer.toneMapping = THREE.NeutralToneMapping;
 view.appendChild(renderer.domElement);
 
@@ -52,9 +57,53 @@ sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.02;
 scene.add(sun);
 
-// floor: light concrete, with the yellow walkway lines of a warehouse floor
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40),
-  new THREE.MeshStandardMaterial({ color: "#b9bbbd", roughness: 0.92 }));
+// floor: sealed concrete, drawn here so the model file stays small. One tile
+// is 4 x 4 m with a saw-cut joint on its edge; the rest is soft blotches and
+// grain, and a roughness map so the sun's reflection breaks up.
+function concrete() {
+  const N = 1024, c = document.createElement("canvas"), r = document.createElement("canvas");
+  c.width = c.height = r.width = r.height = N;
+  const g = c.getContext("2d"), q = r.getContext("2d");
+  g.fillStyle = "#b4b6b8";
+  g.fillRect(0, 0, N, N);
+  q.fillStyle = "#d8d8d8";
+  q.fillRect(0, 0, N, N);
+  for (let i = 0; i < 260; i++) {           // blotches, wrapped so the tile repeats cleanly
+    const x = Math.random() * N, y = Math.random() * N, rad = 30 + Math.random() * 160;
+    const light = Math.random() < 0.5, a = 0.025 + Math.random() * 0.045;
+    for (const [dx, dy] of [[0, 0], [-N, 0], [N, 0], [0, -N], [0, N]]) {
+      for (const [ctx, col] of [[g, light ? `rgba(255,255,255,${a / 2})` : `rgba(70,70,72,${a / 2})`],
+                                [q, light ? `rgba(255,255,255,${a * 2})` : `rgba(0,0,0,${a * 2})`]]) {
+        const grad = ctx.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, rad);
+        grad.addColorStop(0, col);
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(x + dx - rad, y + dy - rad, 2 * rad, 2 * rad);
+      }
+    }
+  }
+  const img = g.getImageData(0, 0, N, N);    // grain
+  for (let i = 0; i < img.data.length; i += 4) {
+    const n = (Math.random() - 0.5) * 14;
+    img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n;
+  }
+  g.putImageData(img, 0, 0);
+  for (const ctx of [g, q]) {                // the joint
+    ctx.fillStyle = ctx === g ? "rgba(60,62,64,0.55)" : "rgba(255,255,255,0.9)";
+    ctx.fillRect(0, 0, N, 3);
+    ctx.fillRect(0, 0, 3, N);
+  }
+  const tex = (cv, srgb) => {
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(10, 10);
+    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  return new THREE.MeshStandardMaterial({ map: tex(c, true), roughnessMap: tex(r, false), roughness: 1 });
+}
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), concrete());
 floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
 scene.add(floor);
@@ -67,9 +116,29 @@ for (const z of [-1.25, 0.75]) {
   scene.add(l);
 }
 
+// Ambient occlusion: the soft shadow in corners and under things, which is
+// what makes the parts sit on each other and on the floor.
+// The composer draws into its own target, so it needs its own multisampling.
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+composer.setPixelRatio(renderer.getPixelRatio());
+composer.addPass(new RenderPass(scene, camera));
+const gtao = new GTAOPass(scene, camera, 1, 1);
+gtao.updateGtaoMaterial({ radius: 0.18, distanceExponent: 1.5, thickness: 1, scale: 1.2, samples: 16, distanceFallOff: 1 });
+gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, samples: 16 });
+gtao.blendIntensity = 0.9;
+composer.addPass(gtao);
+// alarm markers are drawn after the AO, so it neither darkens them nor sees them
+const overlay = new THREE.Scene();
+const overlayPass = new RenderPass(overlay, camera);
+overlayPass.clear = false;
+composer.addPass(overlayPass);
+composer.addPass(new OutputPass());
+
 function resize() {
   const w = view.clientWidth, h = view.clientHeight;
+  if (!w || !h) return;                    // hidden: keep the last size
   renderer.setSize(w, h, false);
+  composer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
@@ -124,7 +193,7 @@ function marker(pos) {
   s.position.copy(pos);
   s.visible = false;
   s.renderOrder = 10;
-  scene.add(s);
+  overlay.add(s);
   return s;
 }
 
@@ -348,7 +417,8 @@ function frame() {
   }
 
   controls.update();
-  renderer.render(scene, camera);
+  renderer.shadowMap.needsUpdate = true;
+  composer.render(dt);
 
   // equipment labels
   if ($("show-labels").checked) {
