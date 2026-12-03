@@ -18,6 +18,8 @@ from a real site or employer. Target length 2:45, so there is room to breathe.
    - **A**: `ssh root@<target ip>` on the QNX target (via the build VM).
    - **B**: the build VM, in `~/qnx-plc`.
 4. The line is STOPPED after the boot. Leave it stopped: pressing START is a shot.
+   The Modbus `check` also leaves the line STOPPED: after running it, press
+   START before any 3D shot.
 5. Record the screen at 1080p, 30 fps. Voice recorded separately, read slowly.
 
 ## Shots
@@ -28,7 +30,7 @@ from a real site or employer. Target length 2:45, so there is room to breathe.
 | 0:12-0:30 | Terminal B: `tools/build-image.sh boot` | "Power on. 4.2 seconds later the PLC is scanning and has the outputs. The line comes up stopped, on purpose: a machine must not start by itself." | Show the timing lines and the `plc-super` start log. |
 | 0:30-0:50 | Operation page, STOPPED, then START | "The operator screen follows ISA-101: grey, colour only for alarms. The start conditions are listed. START." | Click START; the totes move; the stack light goes green. |
 | 0:50-1:10 | 3D view | "The 3D view draws the same live data. Totes wait at the stopper; the PLC releases one at a time, measuring the belt's travel so every gap is the same. The totes ride the belts, the photo-eyes break, and the takeaway conveyor, with its own motor M2, carries them away." | Zoom in on the infeed (scroll on it): a new tote rolls in and closes up behind the queue, the yellow stopper drops, the front tote leaves, the stopper rises behind it. Then PE1, with the totes moving in step with the belt's splice marks at even gaps; pan to the C1/C2 junction, where the M1 and M2 callouts point at the two motors and their cables run in the tray, then to the end of C2 to show a tote fading out. |
-| 1:10-1:30 | Terminal A: `slay -s KILL plc-scan`, then Operation page | "Now I kill the controller. The I/O manager is a QNX resource manager: when the scan's connection closes, the outputs go off at once. The supervisor restarts it in about 220 milliseconds, and the line waits for START." | Show the alarm, the restart in the log, press START again. |
+| 1:10-1:30 | Terminal A: `slay -s KILL plc-scan`, then Operation page | "Now I kill the controller. The I/O manager is a QNX resource manager: when the scan's connection closes, the outputs go off at once. The supervisor restarts it in about a quarter of a second, and the line waits for START." | Show the alarm, the restart in the log, press START again. |
 | 1:30-1:48 | Terminal A: `slay -s USR1 plc-scan` | "A hang is worse than a crash: the process is alive but stops scanning. A watchdog timer pulse above the scan's priority catches it within 100 ms, the outputs go safe, and the supervisor kills and restarts it." | Show `watchdog: controller silent` in `/data/plc/plc-iomgr.log`. |
 | 1:48-2:05 | Operation page, Simulation and test panel, then 3D view | "Faults from the plant: the takeaway motor M2 fails. The belt C1 stops in the same scan, so no tote is pushed onto a belt that is not moving, and after one second without feedback the PLC latches a priority-2 alarm on M2. Repair, acknowledge, START." | Click "Break M2"; show C1 stopping, the alarm on M2 and its marker in the 3D view; click "Repair M2", START twice. ("Jam a tote" works the same way, if there is time.) |
 | 2:05-2:25 | Terminal A: `sh /system/share/plc/attack.sh` | "Security: every process has its own QNX security type and user. Here a hacked network server tries ten attacks on the I/O. All are refused, and the PLC keeps control. The web HMI may only press the e-stop and START or STOP, nothing more." | Let the list scroll; pause on the "What an attacker wants" block (10 × `blocked`). The summary line reads "10 of 12 attempts refused, 0 unexpected": the other 2 are what a Modbus server may do (read, press STOP). |
@@ -37,15 +39,19 @@ from a real site or employer. Target length 2:45, so there is room to breathe.
 
 ## Lines to keep exact
 
-- 4.2 s boot to PLC in control; about 220 ms crash restart; watchdog 100 ms;
-  all 10 attacks blocked; 0 late scans under load. Re-read the numbers from
+- 4.2 s boot to PLC in control; crash restart about a quarter of a second
+  (222 ms and 257 ms measured); watchdog catches a hang within 100 ms, back
+  scanning in about 420 ms; all 10 attacks blocked; 0 late scans under load.
+  The supervisor log prints the restart time ("controller back ... ms"). Re-read the numbers from
   the run you record and change the voice-over if they differ.
 
 ## Checks after the current fixes, before recording
 
 These features changed on 2026-12-03. All were confirmed on the target the
-same day (image with the enforced policy, boot 4.2 s, Modbus `check` 25 of
-25, all 10 attacks blocked); repeat them after any rebuild:
+same day, last on the image built from commit 004aa2c: boot 4.2 s, Modbus
+`check` 25 of 25, all 10 attacks blocked, pitch 0.81 to 0.82 m with the
+infeed queue never below 4, KILL restart 257 ms, watchdog restart 420 ms.
+Repeat them after any rebuild:
 
 - The Simulation and test panel shows only because the image starts plc-hmi
   with `-T` (test mode). Without it the jam, M1, M2 and e-stop buttons are off.
@@ -71,6 +77,9 @@ same day (image with the enforced policy, boot 4.2 s, Modbus `check` 25 of
 - Callouts in the 3D view: every label sits off the line on a thin grey
   leader with a dot on its part (C2, PE2, C1, PE1 and the operator station
   above; M1, M2 and Y3 below), none covers a tote, and the **labels** box
-  hides the leaders too. Check the operator station callout at 1920×1080.
-- After the 3D tab has been in the background, all totes and the infeed
-  queue show at once where the line has them (no empty belt).
+  hides the leaders too. At 1920×1080 the operator station callout rises to
+  the left over the stack light and stays on screen.
+- After the 3D tab has been in the background, all totes, the infeed queue
+  and the stopper show at once where the line has them (no empty belt, no
+  tote under a raised stopper), and no tote rolls in while the tab is
+  hidden.
