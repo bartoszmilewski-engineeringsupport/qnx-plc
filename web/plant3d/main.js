@@ -333,7 +333,8 @@ new GLTFLoader().load("hmi/conveyor.glb", (gltf) => {
     ["PE2", at("PE2_Sensor", 0), (a) => off(a, -0.25, 1.55), 1],
     ["C1 belt conveyor", new THREE.Vector3(1.5, BELT_TOP, 0), (a) => off(a, -0.3, 1.55), 1],
     ["PE1", at("PE1_Sensor", 0), (a) => off(a, -0.25, 1.55), 1],
-    ["operator station", at("OP_Box", 0.1), (a) => off(a, -0.35, 1.65), 1],
+    // up and back over the infeed, so it stays on screen with the default view
+    ["operator station", at("OP_Box", 0.1), (a) => off(a, 0.3, 1.8), -1],
     ["M2", at("M2_Motor", 0), (a) => off(a, 0.1, 0.12, side * 0.3), -1],
     ["M1", at("M1_Motor", 0), (a) => off(a, -0.15, 0.12, side * 0.3), 1],
     ["Y3 release", at("Y3_Gate", 0), (a) => off(a, 0.5, 0.12, side * 0.55), -1],
@@ -363,6 +364,8 @@ let simPid = 0, lastT = -1, lastQueue = -1, state = null;
 // sim's x is then extrapolated by the sim time since it was read, not by a
 // network delay that differs from poll to poll
 let simOff = null;
+// frames drawn, resyncs after a gap, and when the last frame was drawn
+const frameStats = { frames: 0, resyncs: 0, at: 0 };
 let gateLift = GATE_LIFT;
 
 function newTote() {
@@ -455,9 +458,12 @@ function syncTotes(sim) {
         // (frame() blends it over to the sim's x)
         // A tote released before the page drew it waiting (arrival and
         // release between two polls) comes in over the infeed the same way.
-        const q = front < 0.3 ? queued.shift() : undefined;
+        // While the page draws no frames (a hidden tab) nothing rolls in: a
+        // new tote starts where the sim has it.
+        const drawing = now - frameStats.at < RESYNC_GAP * 1000;
+        const q = front < 0.3 && drawing ? queued.shift() : undefined;
         if (q) t = { obj: q.obj, x: q.x, faded: q.faded, entering: true };
-        else if (front < 0.3 && !snap) t = { obj: newTote(), x: inStart, entering: true };
+        else if (front < 0.3 && !snap && drawing) t = { obj: newTote(), x: inStart, entering: true };
         else t = { obj: newTote(), x: front };
         setOpacity(t, t.entering ? (t.x - inStart) / TOTE_LEN : 1);
         totes.set(key, t);
@@ -545,11 +551,14 @@ let blink = 0;
 
 function frame() {
   requestAnimationFrame(frame);   // first: one bad frame must not stop the view
+  frameStats.at = performance.now();
   const raw = clock.getDelta();
   const dt = Math.min(raw, 0.1);
   // No frames for a while (a hidden tab, a busy machine) while the polls
   // went on: draw every tote where the sim has it now, with no roll-in.
   const resync = raw > RESYNC_GAP;
+  if (resync) frameStats.resyncs++;
+  frameStats.frames++;
   blink += dt;
   if (state && toteProto) {
     const io = state.io, sim = state.sim, ok = io.ok;
@@ -649,7 +658,9 @@ function frame() {
     let busy = queued.some((q) => q.x + toteSpan.nose > gate.x0 + 1e-4);
     totes.forEach((t) => { busy = busy || t.x + toteSpan.back < gate.x1 + 0.002; });
     const want = release || busy ? 0 : GATE_LIFT, step = GATE_LIFT / GATE_TIME * dt;
-    gateLift = want > gateLift ? Math.min(want, gateLift + step) : Math.max(want, gateLift - step);
+    // after a gap in frames the totes jumped, so the stopper jumps too
+    if (resync) gateLift = want;
+    else gateLift = want > gateLift ? Math.min(want, gateLift + step) : Math.max(want, gateLift - step);
     parts.Y3_Gate.position.y = parts.Y3_Gate.userData.y0 + gateLift;
 
     parts.Lamp_Green.material.emissiveIntensity = ok && bit(io.dq, 1) ? 3 : 0;
@@ -714,6 +725,10 @@ $("reset-view").addEventListener("click", () => {
 });
 
 // for debugging from the browser console: the page's own tote state
-window.plant3d = { totes, queued, leaving, get simOff() { return simOff; }, get gateLift() { return gateLift; } };
+window.plant3d = {
+  totes, queued, leaving, frameStats,
+  get simOff() { return simOff; }, get gateLift() { return gateLift; },
+  get gate() { return gate; }, get toteSpan() { return toteSpan; }, get queueFront() { return queueFront; },
+};
 poll();
 frame();
