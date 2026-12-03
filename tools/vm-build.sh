@@ -45,11 +45,21 @@ if [ -z "$target" ]; then
 fi
 opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 ssh -n "${opts[@]}" root@"$target" \
-    'for p in plc-super plc-hmi plc-scan plc-sim plc-iomgr; do slay -f "$p" >/dev/null 2>&1 || true; done
+    'for p in plc-super plc-modbus plc-hmi plc-scan plc-sim plc-iomgr; do slay -f "$p" >/dev/null 2>&1 || true; done
      running() { pidin -f n | grep -q "/plc-"; }
      i=0; while running && [ $i -lt 20 ]; do sleep 0.2; i=$((i+1)); done
-     for p in plc-super plc-hmi plc-scan plc-sim plc-iomgr; do slay -f -s KILL "$p" >/dev/null 2>&1 || true; done
+     for p in plc-super plc-modbus plc-hmi plc-scan plc-sim plc-iomgr; do slay -f -s KILL "$p" >/dev/null 2>&1 || true; done
      i=0; while running && [ $i -lt 10 ]; do sleep 0.2; i=$((i+1)); done
+     # QNX keeps an executable busy for a moment after its process is gone:
+     # wait until every binary can be written, or scp fails with "Resource busy".
+     i=0; while [ $i -lt 50 ]; do
+         busy=0
+         for f in /tmp/plc/plc-*; do
+             case "$f" in *.log) ;; *) [ -f "$f" ] && { ( : >> "$f" ) 2>/dev/null || busy=1; } ;; esac
+         done
+         [ $busy = 0 ] && break
+         sleep 0.2; i=$((i+1))
+     done
      mkdir -p /tmp/plc'
 scp -q "${opts[@]}" ~/qnx-plc/build/gcc_ntox86_64/plc-* ~/qnx-plc/tools/target/* root@"$target":/tmp/plc/
 ssh -n "${opts[@]}" root@"$target" 'chmod +x /tmp/plc/*'

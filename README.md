@@ -17,7 +17,7 @@ Entry for the QNX Global Hackathon 2026.
 | Conveyor PLC program: start/stop, e-stop, jam and motor faults, I/O-alive check | done |
 | Process restart: plc-super restarts crashed or hung processes, gives up on a crash loop | done |
 | Web HMI: live belt, pushbuttons, fault injection, scan jitter graph | done |
-| Modbus TCP for an outside SCADA | next |
+| Modbus TCP for an outside SCADA: I/O, state, scan timing, START/STOP | done |
 
 ![The web HMI during an injected jam](docs/hmi-jam.jpg)
 
@@ -114,6 +114,32 @@ Entry for the QNX Global Hackathon 2026.
   - one request at a time, at a normal priority, and at most 1 s each: the
     PLC never waits for the HMI. There is no login, so keep it on a trusted
     network.
+- **plc-modbus** is a Modbus TCP server (port 502) for an outside SCADA or
+  historian. It reads the same snapshot as the HMI, and START and STOP press
+  the same timed forces. One thread serves up to 8 clients with `select()`;
+  a client idle for 60 s is dropped. There is no e-stop and no fault
+  injection over Modbus: an e-stop is hard-wired. Modbus has no login, so
+  keep it on a trusted network.
+
+  | Table | Address | What |
+  |---|---|---|
+  | Discrete inputs (FC2) | 0..31 | digital inputs as the PLC sees them (forces applied) |
+  | Coils (FC1) | 0..31 | digital outputs as the field sees them; read-only |
+  | Coils (FC5, FC15) | 100, 101 | write ON to press START, STOP (read back 0); both in one request: only STOP |
+  | Input registers (FC4) | 0 | status bits: 1 I/O manager answers, 2 PLC in control, 4 field OK, 8 scan timing valid |
+  | | 1, 2 | PLC state (0 STOPPED, 1 RUNNING, 2 FAULT) and fault code; 65535 when the PLC is not in control |
+  | | 3 | safe-state reason, 0 = PLC in control |
+  | | 4..11 | analog inputs 0..7 (belt speed mm/s, totes on belt, infeed queue, delivered) |
+  | | 12..19 | analog outputs 0..7 |
+  | | 20 | scan period, µs |
+  | | 21..24 | last second: min, max, mean, std dev of the scan interval minus the period, µs, signed |
+  | | 25, 26 | last second: late and missed scans |
+  | | 27, 28 | last second: I/O exchange average and max, µs |
+  | | 29-30, 31-32 | scans and safe-state trips, 32 bits, high word first |
+
+  FC3 reads the same registers as FC4; nothing is writable but the two
+  command coils. Errors are standard exceptions: 01 unknown function, 02 bad
+  address, 03 bad quantity or value, 04 plc-iomgr does not answer.
 - From the QNX shell, the I/O is a file:
 
   ```
@@ -141,7 +167,7 @@ Tested with:
 ```sh
 source ~/qnx800/qnxsdp-env.sh
 make test      # host unit tests (native cc)
-make           # build/gcc_ntox86_64/plc-scan, plc-iomgr, plc-sim, plc-super, plc-hmi for QNX
+make           # build/gcc_ntox86_64/plc-scan, plc-iomgr, plc-sim, plc-super, plc-hmi, plc-modbus for QNX
 ```
 
 ## Run on a QNX target in QEMU
@@ -165,7 +191,7 @@ Copy the programs over and run them (as root on the target):
 scp build/gcc_ntox86_64/plc-* tools/target/* root@<qnx-ip>:/tmp/plc/
 ssh root@<qnx-ip>
 cd /tmp/plc
-sh run-hmi.sh                # everything under plc-super, HMI on http://<qnx-ip>:8080/
+sh run-hmi.sh                # everything under plc-super, HMI on http://<qnx-ip>:8080/, Modbus TCP on 502
 sh demo-io.sh                # scripted tour: forcing, slay, SIGSTOP
 sh demo-sim.sh               # scripted tour: the conveyor running, faults, slay
 sh demo-super.sh             # scripted tour: crash, hang, I/O manager crash and hang, crash loop
@@ -201,6 +227,18 @@ I/O manager, the others start once it answers.
 page is read on every request, so it can be edited live). Commands from a
 script need the header: `curl -X POST -H 'X-HMI: 1' http://<target>:8080/api/cmd/start`
 (`start`, `stop`, `estop`, `estop_reset`, `jam`, `motor`).
+
+`plc-modbus` options: `-p` port (default 502), `-a` address to listen on
+(default 0.0.0.0), `-c` most clients at once (default 8). Any Modbus TCP
+master works (tested with pymodbus 3.16); `tools/modbus-client.py` needs only
+Python 3:
+
+```sh
+python3 tools/modbus-client.py <qnx-ip> status      # the whole map, readable
+python3 tools/modbus-client.py <qnx-ip> start       # also: stop
+python3 tools/modbus-client.py <qnx-ip> read-ir 20 9
+python3 tools/modbus-client.py <qnx-ip> check       # 20 protocol checks, PASS/FAIL
+```
 
 `plc-iomgr` options: `-t` watchdog timeout in ms (default 100), `-P` priority
 of the watchdog pulse (default 60).

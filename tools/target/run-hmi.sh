@@ -6,10 +6,10 @@ set -u
 cd /tmp/plc
 PATH=/tmp/plc:$PATH
 
-slay -f plc-super plc-hmi plc-scan plc-sim plc-iomgr >/dev/null 2>&1
+slay -f plc-super plc-modbus plc-hmi plc-scan plc-sim plc-iomgr >/dev/null 2>&1
 sleep 1
-rm -f super.log plc-iomgr.log plc-sim.log plc-scan.log plc-hmi.log
-nohup plc-super -o /tmp/plc 'plc-iomgr' 'plc-sim -r 10000' 'plc-scan -r 1' 'plc-hmi -d /tmp/plc' \
+rm -f super.log plc-iomgr.log plc-sim.log plc-scan.log plc-hmi.log plc-modbus.log
+nohup plc-super -o /tmp/plc 'plc-iomgr' 'plc-sim -r 10000' 'plc-scan -r 1' 'plc-hmi -d /tmp/plc' 'plc-modbus' \
     </dev/null >super.log 2>&1 &
 sleep 2
 cat super.log

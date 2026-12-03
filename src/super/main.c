@@ -291,7 +291,10 @@ static void check_io(uint64_t now)
     pthread_mutex_unlock(&g_io_lock);
 
     child_t *server = &g_child[0];   /* the first command is the I/O manager */
-    if (wait_since != 0 && now - wait_since > IO_REPLY_TIMEOUT_MS) {
+    /* The status thread runs on another CPU and may have started its request
+     * after this loop read the clock: wait_since can be later than now, and
+     * now - wait_since would wrap to a huge number. Compare without subtracting. */
+    if (wait_since != 0 && now > wait_since + IO_REPLY_TIMEOUT_MS) {
         g_io_up = 0;
         if (server->pid > 0 && !server->killed_hung) {
             logf_("%s (pid %d) did not answer within %d ms: killing it", server->name,

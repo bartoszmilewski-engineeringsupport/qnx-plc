@@ -12,8 +12,8 @@ QBUILD := build/$(QARCH)
 HBUILD := build/host
 
 HEADERS := $(wildcard src/common/*.h)
-PROGS   := plc-scan plc-iomgr plc-sim plc-super plc-hmi
-TESTS   := test_jitter test_io_image test_conveyor_sim test_conveyor_prog test_supervise test_plc_shm test_hmi_api
+PROGS   := plc-scan plc-iomgr plc-sim plc-super plc-hmi plc-modbus
+TESTS   := test_jitter test_io_image test_conveyor_sim test_conveyor_prog test_supervise test_plc_shm test_hmi_api test_modbus
 
 all: $(addprefix $(QBUILD)/,$(PROGS))
 
@@ -29,6 +29,11 @@ $(QBUILD)/plc-sim: src/sim/main.c src/common/conveyor_sim.c src/common/plc_shm.c
 HMI_SRC := src/hmi/main.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c src/common/plc_shm.c
 $(QBUILD)/plc-hmi: $(HMI_SRC) $(HEADERS) | $(QBUILD)
 	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ $(HMI_SRC) -lsocket
+
+MODBUS_SRC := src/modbus/main.c src/common/modbus.c src/common/hmi_api.c src/common/io_image.c \
+              src/common/conveyor_prog.c src/common/plc_shm.c
+$(QBUILD)/plc-modbus: $(MODBUS_SRC) $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ $(MODBUS_SRC) -lsocket
 
 $(QBUILD)/plc-super: src/super/main.c src/common/supervise.c $(HEADERS) | $(QBUILD)
 	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/super/main.c src/common/supervise.c
@@ -56,6 +61,9 @@ $(HBUILD)/test_plc_shm: tests/test_plc_shm.c src/common/plc_shm.c $(HEADERS) tes
 
 $(HBUILD)/test_hmi_api: tests/test_hmi_api.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c $(HEADERS) tests/check.h | $(HBUILD)
 	$(HOSTCC) $(CFLAGS) -o $@ tests/test_hmi_api.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c
+
+$(HBUILD)/test_modbus: tests/test_modbus.c src/common/modbus.c $(HEADERS) tests/check.h | $(HBUILD)
+	$(HOSTCC) $(CFLAGS) -o $@ tests/test_modbus.c src/common/modbus.c
 
 $(QBUILD) $(HBUILD):
 	mkdir -p $@
