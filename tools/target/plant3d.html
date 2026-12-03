@@ -36,13 +36,16 @@
   .panel dd { margin: 0; text-align: right; color: var(--value); font-weight: 600; font-variant-numeric: tabular-nums; }
   .panel .tools { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-top: 1px solid var(--line); }
   .panel .note { padding: 6px 10px 8px; border-top: 1px solid var(--line); color: var(--text2); font-size: 12px; }
+  .panel .pan { gap: 4px; }
+  .panel .pan span { color: var(--text2); margin-right: 4px; }
+  .panel .pan button { padding: 2px 8px; touch-action: none; }
   button { font: inherit; color: var(--text); background: #eeefef; border: 1px solid #8c8f92; padding: 3px 10px; cursor: pointer; }
   #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text2); }
 </style>
 </head>
 <body>
 <div class="titlebar">
-  <div class="unit"><b>C1 Conveyor</b><span>infeed to downstream C2</span></div>
+  <div class="unit"><b>C1 Conveyor</b><span>infeed, belt C1, takeaway C2</span></div>
   <nav>
     <a href="hmi.html">Operation</a>
     <a class="here" href="plant3d.html">3D plant view</a>
@@ -67,8 +70,15 @@
       <label><input type="checkbox" id="show-labels" checked> labels</label>
       <button id="reset-view">Reset view</button>
     </div>
+    <div class="tools pan">
+      <span>move</span>
+      <button id="pan-left" title="Move left (or arrow key)" aria-label="Move left">&#9664;</button>
+      <button id="pan-up" title="Move up (or arrow key)" aria-label="Move up">&#9650;</button>
+      <button id="pan-down" title="Move down (or arrow key)" aria-label="Move down">&#9660;</button>
+      <button id="pan-right" title="Move right (or arrow key)" aria-label="Move right">&#9654;</button>
+    </div>
     <div class="note">Live from the plant simulator. View only: operate the line from the Operation page.
-      Drag to turn, scroll to zoom.</div>
+      Drag to turn, right-drag or the arrows to move, scroll to zoom on the pointer.</div>
   </div>
 </div>
 <script type="module" src="hmi/plant3d.js"></script>

@@ -82,7 +82,7 @@ static uint32_t command(uint32_t addr)
     return addr == MB_COIL_START ? MB_CMD_START : MB_CMD_STOP;
 }
 
-size_t mb_answer(const mb_image_t *img, const uint8_t *adu, size_t len, uint8_t *resp,
+size_t mb_answer(const mb_image_t *img, int writes, const uint8_t *adu, size_t len, uint8_t *resp,
                  uint32_t *cmds)
 {
     *cmds = 0;
@@ -91,6 +91,12 @@ size_t mb_answer(const mb_image_t *img, const uint8_t *adu, size_t len, uint8_t 
     uint8_t fc = pdu[0];
     uint8_t *out = resp + MBAP_LEN;
     header(adu, resp);
+
+    /* Read-only unless started with -W: a write is then a function this
+     * server does not have, whatever its address or value. */
+    if (!writes && (fc == MB_FC_WRITE_COIL || fc == MB_FC_WRITE_COILS)) {
+        return mb_exception(adu, MB_EX_FUNCTION, resp);
+    }
 
     switch (fc) {
     case MB_FC_READ_COILS:
@@ -194,6 +200,28 @@ size_t mb_answer(const mb_image_t *img, const uint8_t *adu, size_t len, uint8_t 
     default:
         return mb_exception(adu, MB_EX_FUNCTION, resp);
     }
+}
+
+const char *mb_timed_out(size_t used, uint64_t frame_ms, uint64_t last_ms, uint64_t now_ms)
+{
+    if (used > 0 && now_ms > frame_ms + MB_FRAME_MS) {
+        return "incomplete request";
+    }
+    if (now_ms > last_ms + MB_IDLE_MS) {
+        return "idle";
+    }
+    return NULL;
+}
+
+int mb_evict(const uint64_t *last_ms, int n)
+{
+    int oldest = n > 0 ? 0 : -1;
+    for (int i = 1; i < n; i++) {
+        if (last_ms[i] < last_ms[oldest]) {
+            oldest = i;
+        }
+    }
+    return oldest;
 }
 
 static uint16_t s16(int64_t v)

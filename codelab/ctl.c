@@ -45,7 +45,7 @@ int main(int argc, char **argv)
     }
     signal(SIGUSR1, on_usr1);
 
-    int fd = open(SAFEOUT_PATH, O_RDWR);
+    int fd = open(SAFEOUT_PATH, O_RDWR | O_CLOEXEC);
     if (fd == -1) {
         perror(SAFEOUT_PATH);
         return EXIT_FAILURE;

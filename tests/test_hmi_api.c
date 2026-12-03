@@ -1,4 +1,5 @@
 /* Host unit tests for the web HMI's protocol. */
+#include <math.h>
 #include <string.h>
 
 #include "check.h"
@@ -83,7 +84,25 @@ static void test_buttons(void)
     CHECK(estop != NULL && strcmp(estop->press, "force di 2 off") == 0);         /* latched */
     CHECK(hmi_button("jam") != NULL && hmi_button("jam")->signal == HMI_SIG_JAM);
     CHECK(hmi_button("motor") != NULL && hmi_button("motor")->signal == HMI_SIG_MOTOR);
+    CHECK(hmi_button("motor2") != NULL && hmi_button("motor2")->signal == HMI_SIG_MOTOR2);
     CHECK(hmi_button("") == NULL);
+}
+
+static void test_simulation_buttons_need_test_mode(void)
+{
+    /* The operator's START and STOP always work. */
+    CHECK(hmi_cmd_refusal(hmi_button("start"), 0) == NULL);
+    CHECK(hmi_cmd_refusal(hmi_button("stop"), 0) == NULL);
+    /* The simulated e-stop and the plant faults only with plc-hmi -T. */
+    const char *sim[] = { "estop", "estop_reset", "jam", "motor", "motor2" };
+    for (size_t i = 0; i < sizeof sim / sizeof sim[0]; i++) {
+        const hmi_button_t *b = hmi_button(sim[i]);
+        CHECK(b != NULL && b->test_only);
+        const char *why = hmi_cmd_refusal(b, 0);
+        CHECK(why != NULL && strstr(why, "\"ok\":false") != NULL && strstr(why, "-T") != NULL);
+        CHECK(hmi_cmd_refusal(b, 1) == NULL);
+    }
+    CHECK(!hmi_button("start")->test_only && !hmi_button("stop")->test_only);
 }
 
 static void test_state_json(void)
@@ -97,7 +116,11 @@ static void test_state_json(void)
     CHECK(strstr(buf, "\"io\":{\"ok\":false}") != NULL);
     CHECK(strstr(buf, "\"sim\":{\"ok\":false}") != NULL);
     CHECK(strstr(buf, "\"scan\":{\"ok\":false}") != NULL);
-    CHECK(strstr(buf, "\"uptime_s\":0.000}") != NULL);
+    CHECK(strstr(buf, "\"uptime_s\":0.000") != NULL);
+    CHECK(strstr(buf, "\"test_mode\":false}") != NULL);
+    v.test_mode = 1;
+    hmi_state_json(&v, buf, sizeof buf);
+    CHECK(strstr(buf, "\"test_mode\":true}") != NULL);
 
     v.io_ok = 1;
     v.io.st.safe = 0;
@@ -112,6 +135,8 @@ static void test_state_json(void)
     v.sim.tote_m[0] = 2.5f;
     v.sim.tote_m[1] = 1.25f;
     v.sim.delivered = 9;
+    v.sim.speed2_mps = 0.6f;
+    v.sim.motor2_on = 1;
     v.scan_ok = 1;
     v.scan.period_us = 10000;
     v.scan.window.max_ns = 123400;
@@ -125,6 +150,7 @@ static void test_state_json(void)
     CHECK(strstr(buf, "\"plc\":{\"ok\":true,\"state\":\"FAULT\",\"fault\":\"jam at outfeed\"}") != NULL);
     CHECK(strstr(buf, "\"totes\":[2.500,1.250]") != NULL);
     CHECK(strstr(buf, "\"delivered\":9") != NULL);
+    CHECK(strstr(buf, "\"speed2\":0.600,\"motor2\":true,\"motor2_broken\":false}") != NULL);
     CHECK(strstr(buf, "\"max_us\":123.4") != NULL);
 
     /* Safe: the PLC's analog outputs mean nothing. */
@@ -132,6 +158,26 @@ static void test_state_json(void)
     hmi_state_json(&v, buf, sizeof buf);
     CHECK(strstr(buf, "\"state\":\"SAFE\"") != NULL);
     CHECK(strstr(buf, "\"plc\":{\"ok\":false}") != NULL);
+
+    /* The plant clock is a double: after 12 days of uptime it still shows
+     * the 10 ms steps a float would have lost. */
+    v.sim.t_s = 1036800.01;
+    hmi_state_json(&v, buf, sizeof buf);
+    CHECK(strstr(buf, "\"t\":1036800.01,") != NULL);
+
+    /* JSON has no NaN or Infinity: a broken value must not break the page. */
+    v.sim.t_s = NAN;
+    v.sim.speed_mps = INFINITY;
+    v.sim.tote_m[1] = -INFINITY;
+    n = hmi_state_json(&v, buf, sizeof buf);
+    CHECK(n > 0);
+    CHECK(strstr(buf, "\"t\":null,") != NULL);
+    CHECK(strstr(buf, "\"speed\":null,") != NULL);
+    CHECK(strstr(buf, "\"totes\":[2.500,null]") != NULL);
+    CHECK(strstr(buf, ":nan") == NULL && strstr(buf, "inf,") == NULL && strstr(buf, "inf]") == NULL);
+    v.sim.t_s = 1.0;
+    v.sim.speed_mps = 0.5f;
+    v.sim.tote_m[1] = 1.25f;
 
     /* Garbage counts cannot run past the array. */
     v.sim.ntotes = 1000;
@@ -162,6 +208,7 @@ int main(void)
     test_commands_need_post_and_header();
     test_host_must_be_an_address();
     test_buttons();
+    test_simulation_buttons_need_test_mode();
     test_state_json();
     test_jitter_json();
     return check_summary("hmi_api");

@@ -17,7 +17,7 @@ sleep 1
 nohup plc-sim -r 500 -R 12 -B 3 </dev/null >sim.log 2>&1 &
 nohup plc-scan -r 5 </dev/null >scan.log 2>&1 &
 sleep 3
-echo "DQ bits: 0 motor, 1 green lamp, 2 red lamp, 3 infeed release"
+echo "DQ bits: 0 motor M1 (C1), 1 green lamp, 2 red lamp, 3 infeed release, 4 motor M2 (C2)"
 
 step "1. power up: line stopped, totes queue at the infeed"
 status
@@ -70,6 +70,16 @@ slay -f -s USR2 plc-sim
 sleep 6
 events
 slay -f -s USR2 plc-sim
+
+step "8. broken M2 (the takeaway C2): C1 stops at once, then no M2 feedback within 1 s is a fault"
+press
+press
+sleep 3
+slay -f -s 41 plc-sim
+sleep 3
+status
+events
+slay -f -s 41 plc-sim
 
 step "plc-scan jitter while all this ran"
 grep "scans=" scan.log | tail -2

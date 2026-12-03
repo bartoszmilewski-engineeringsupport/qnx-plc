@@ -148,9 +148,11 @@ int64_t t = now_ns();
 int64_t dev = t - last - PERIOD_NS;   /* + late, - early */
 ```
 
-The timer is absolute and periodic, so an interval that runs late is made
-up by the next one: the loop does not drift, the way `sleep(10ms)` in a
-loop would.
+The first expiry is relative (`it_value`, 10 ms from now), and
+`it_interval` makes the timer periodic: it fires every 10 ms counted from
+when it was armed, not from when the loop last woke up. So an interval that
+runs late is made up by the next one, and the loop does not drift, the way
+`sleep(10ms)` in a loop would.
 
 Run it:
 
@@ -256,6 +258,10 @@ outputs 00000000  SAFE: never claimed  safe trips 0
 crw-rw-rw-  1 root root 0,   1 2026-12-03 19:13 /dev/safeout
 ```
 
+Mode 0666 lets any local user open the device and claim the outputs. That
+is fine for a tutorial; a real driver would use 0660 and a group for its
+controllers, or a security policy (see "Going further").
+
 ## Step 5: drive the outputs (`ctl.c`)
 
 A controller sets the outputs with `devctl()`, a typed command to a device.
@@ -270,7 +276,7 @@ A controller sets the outputs with `devctl()`, a typed command to a device.
 pulse, the same loop as `tick`:
 
 ```c
-int fd = open(SAFEOUT_PATH, O_RDWR);
+int fd = open(SAFEOUT_PATH, O_RDWR | O_CLOEXEC);
 ...
 uint8_t outputs = (uint8_t)(1u << (n / 25 % 8));   /* one step every 250 ms */
 rc = devctl(fd, SAFEOUT_DCMD_SET, &outputs, sizeof outputs, NULL);
@@ -278,10 +284,14 @@ if (rc != EOK) {
     /* devctl() returns the error number; it does not set errno */
 ```
 
-In `safeout`, `io_devctl` receives it. The first controller to send it
-becomes the owner; any other gets `EBUSY`:
+In `safeout`, `io_devctl` receives it. A program that opened the device
+for reading only gets `EBADF`. The first controller to send it becomes the
+owner; any other gets `EBUSY`:
 
 ```c
+if (!(ocb->ioflag & _IO_FLAG_WR)) {
+    return EBADF;                 /* opened for reading only */
+}
 if (dev.owner != NULL && dev.owner != ocb) {
     return EBUSY;                 /* someone else drives the outputs */
 }
@@ -291,6 +301,8 @@ if (ocb == dev.lost) {
 if (dev.owner == NULL) {
     dev.owner = ocb;
     dev.owner_pid = ctp->info.pid;
+    printf("safeout: outputs claimed by pid %d\n", dev.owner_pid);
+    fflush(stdout);
 }
 dev.outputs = *(uint8_t *)_DEVCTL_DATA(msg->i);
 dev.last_set = now_ns();
@@ -335,7 +347,9 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, iofunc_ocb_t *ocb
 }
 ```
 
-`go_safe()` turns the outputs off and forgets the owner. Kill the
+`go_safe()` turns the outputs off and forgets the owner first, and only
+then writes its line to stdout: `printf()` can block (a full pipe, a slow
+terminal), and the outputs must already be off if it does. Kill the
 controller the hard way:
 
 ```
@@ -392,10 +406,12 @@ The pulse's priority is the important number: 60, above the controller's
 controller spinning at 50 cannot keep the watchdog off the CPU. The end
 of this step shows what happens without that.
 
-First, a controller that is stopped:
+First, a controller that is stopped. Wait a second after starting it, so
+that `ctl` has claimed the outputs first:
 
 ```
 # ./ctl > ctl.log 2>&1 &
+# sleep 1
 # slay -s STOP ctl
 # cat /dev/safeout
 outputs 00000000  SAFE: watchdog: controller silent  safe trips 2
@@ -418,10 +434,11 @@ program woke up. To drive the outputs again, a program must close the
 device and open it again, which in practice means it was restarted.
 
 Last, the real bug: `SIGUSR1` makes `ctl` spin forever inside its loop, at
-SCHED_FIFO 50:
+SCHED_FIFO 50. Again, wait a second so that `ctl` has claimed the outputs:
 
 ```
 # ./ctl > ctl.log 2>&1 &
+# sleep 1
 # slay -s USR1 ctl
 # cat /dev/safeout
 outputs 00000000  SAFE: watchdog: controller silent  safe trips 3
@@ -450,6 +467,7 @@ the device in the background:
 # slay safeout
 # on -C 0 ./safeout -P 40 > safeout.log 2>&1 &
 # on -C 0 ./ctl > ctl.log 2>&1 &
+# sleep 1
 # slay -s USR1 ctl
 # cat /dev/safeout &
 # cat safeout.log
@@ -478,6 +496,7 @@ hand. The same with the watchdog at 60:
 # slay safeout
 # on -C 0 ./safeout -P 60 > safeout.log 2>&1 &
 # on -C 0 ./ctl > ctl.log 2>&1 &
+# sleep 1
 # slay -s USR1 ctl
 # cat /dev/safeout
 outputs 00000000  SAFE: watchdog: controller silent  safe trips 1

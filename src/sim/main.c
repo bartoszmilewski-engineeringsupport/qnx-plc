@@ -7,7 +7,8 @@
  * second.
  *
  * Faults to test the PLC program: SIGUSR1 toggles a jam (the lead tote
- * sticks at the outfeed eye), SIGUSR2 toggles a broken motor:
+ * sticks at the outfeed eye), SIGUSR2 a broken M1, SIGRTMIN (41) a broken
+ * M2 (plc_shm.h):
  *   slay -s USR1 plc-sim
  *
  * Usage: plc-sim [-p period_us] [-P priority] [-r report_ms] [-i io_path]
@@ -29,19 +30,25 @@
 #include "plc_shm.h"
 #include "plc_io.h"
 
+/* shm_publish copies at most PLC_SHM_TOTES; the HMI should see them all. */
+_Static_assert(PLC_SHM_TOTES == SIM_MAX_TOTES, "the HMI picture must hold every tote");
+
 #define PULSE_CODE_STEP (_PULSE_CODE_MINAVAIL + 1)
 #define RETRY_NS 1000000000ULL
 
 static volatile sig_atomic_t g_stop;
 static volatile sig_atomic_t g_toggle_jam;
 static volatile sig_atomic_t g_toggle_motor;
+static volatile sig_atomic_t g_toggle_motor2;
 
 static void on_signal(int sig)
 {
-    if (sig == SIGUSR1) {
+    if (sig == PLC_SIM_SIG_JAM) {
         g_toggle_jam = 1;
-    } else if (sig == SIGUSR2) {
+    } else if (sig == PLC_SIM_SIG_MOTOR) {
         g_toggle_motor = 1;
+    } else if (sig == PLC_SIM_SIG_MOTOR2) {
+        g_toggle_motor2 = 1;
     } else {
         g_stop = 1;
     }
@@ -64,7 +71,8 @@ static void shm_publish(plc_sim_shm_t *shm, const conveyor_sim_t *sim, const plc
     shm->tote_len_m = (float)sim->p.tote_len;
     shm->pe_in_m = (float)sim->p.pe_infeed;
     shm->pe_out_m = (float)sim->p.pe_outfeed;
-    shm->t_s = (float)sim->t;
+    shm->t_s = sim->t;
+    shm->steps++;   /* the HMI checks this moves before it signals our pid */
     shm->speed_mps = (float)sim->v;
     int n = sim->n < PLC_SHM_TOTES ? sim->n : PLC_SHM_TOTES;
     shm->ntotes = n;
@@ -79,6 +87,9 @@ static void shm_publish(plc_sim_shm_t *shm, const conveyor_sim_t *sim, const plc
     shm->jammed = (uint32_t)sim->jammed;
     shm->motor_broken = (uint32_t)sim->motor_broken;
     shm->io_connected = (uint32_t)io_connected;
+    shm->speed2_mps = (float)sim->v2;
+    shm->motor2_on = (out->dq & PLC_BIT(DQ_MOTOR2_RUN)) != 0;
+    shm->motor2_broken = (uint32_t)sim->motor2_broken;
     plc_shm_write_end(&shm->seq);
 }
 
@@ -134,6 +145,7 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGUSR1, &sa, NULL);
     sigaction(SIGUSR2, &sa, NULL);
+    sigaction(PLC_SIM_SIG_MOTOR2, &sa, NULL);
 
     int chid = ChannelCreate(_NTO_CHF_PRIVATE);
     int coid = chid == -1 ? -1 : ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
@@ -171,7 +183,7 @@ int main(int argc, char **argv)
     uint64_t next_report = now_ns();
     plc_outputs_t out;
     memset(&out, 0, sizeof out);
-    char line[256];
+    char line[320];
 
     printf("plc-sim: step %lu us, priority %d, I/O %s\n", period_us, priority, io_path);
     fflush(stdout);
@@ -199,7 +211,13 @@ int main(int argc, char **argv)
         if (g_toggle_motor) {
             g_toggle_motor = 0;
             sim_set_motor_broken(&sim, !sim.motor_broken);
-            printf("plc-sim: motor %s\n", sim.motor_broken ? "BROKEN" : "repaired");
+            printf("plc-sim: motor M1 %s\n", sim.motor_broken ? "BROKEN" : "repaired");
+            fflush(stdout);
+        }
+        if (g_toggle_motor2) {
+            g_toggle_motor2 = 0;
+            sim_set_motor2_broken(&sim, !sim.motor2_broken);
+            printf("plc-sim: motor M2 %s\n", sim.motor2_broken ? "BROKEN" : "repaired");
             fflush(stdout);
         }
 

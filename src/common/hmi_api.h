@@ -10,7 +10,9 @@
  *   GET  /api/jitter?since=N   scan intervals from index N on
  *   POST /api/cmd/<name>   a pushbutton: start, stop, estop, estop_reset,
  *                          jam, motor (the last two inject plant faults);
- *                          needs the header "X-HMI: 1"
+ *                          needs the header "X-HMI: 1". The simulated
+ *                          e-stop and the faults are test tools: they answer
+ *                          403 unless plc-hmi runs with -T
  * Any request whose Host is a name, not an address, is refused.
  */
 #ifndef QNXPLC_HMI_API_H
@@ -48,7 +50,8 @@ void hmi_parse_request(const char *req, hmi_request_t *r);
 typedef enum {
     HMI_SIG_NONE = 0,
     HMI_SIG_JAM,       /* plc-sim: toggle a jammed tote */
-    HMI_SIG_MOTOR,     /* plc-sim: toggle a broken motor */
+    HMI_SIG_MOTOR,     /* plc-sim: toggle a broken M1 */
+    HMI_SIG_MOTOR2,    /* plc-sim: toggle a broken M2 */
 } hmi_signal_t;
 
 /* What a pushbutton does: a text command to /dev/plc/io (a momentary
@@ -57,10 +60,14 @@ typedef struct {
     const char  *name;
     const char  *press;       /* written to /dev/plc/io, or NULL */
     hmi_signal_t signal;
+    int          test_only;   /* acts on the simulated field: only in test mode */
 } hmi_button_t;
 
 /* NULL if there is no such button. */
 const hmi_button_t *hmi_button(const char *name);
+
+/* NULL if the button may be pressed now, else the JSON body of the 403. */
+const char *hmi_cmd_refusal(const hmi_button_t *b, int test_mode);
 
 /* What the HMI knows, each part valid only if its ok flag is set. */
 typedef struct {
@@ -71,6 +78,7 @@ typedef struct {
     int               scan_ok;
     plc_scan_shm_t    scan;    /* only the fields before ring are used */
     uint64_t          uptime_ms; /* CLOCK_MONOTONIC when gathered: time since boot */
+    int               test_mode; /* plc-hmi -T: the simulation buttons work */
 } hmi_view_t;
 
 /* The /api/state body. Returns the length, or -1 if buf is too small. */

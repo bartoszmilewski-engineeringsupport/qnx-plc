@@ -4,6 +4,11 @@
 #include <string.h>
 
 #include "io_image.h"
+#include "conveyor_io.h"
+
+/* Normally closed safety inputs: 0 stops the line. Forced to 1 they could
+ * never stop it, so they may only be forced to 0 (pressed). */
+#define SAFETY_DI_MASK (PLC_BIT(DI_STOP_PB_NC) | PLC_BIT(DI_ESTOP_NC))
 
 const char *io_safe_reason_name(io_safe_reason_t r)
 {
@@ -158,8 +163,20 @@ static int parse_bit(const char *tok)
     return (int)v;
 }
 
-int io_image_command(io_image_t *img, const char *line, uint64_t now_ns)
+const char *io_watchdog_fits(unsigned long period_us, int prio, unsigned long timeout_ms, int wd_prio)
 {
+    if (prio >= wd_prio) {
+        return "the scan priority must be below the watchdog's";
+    }
+    if ((uint64_t)period_us * 5u > (uint64_t)timeout_ms * 1000u) {
+        return "the watchdog timeout must be at least 5 scan periods";
+    }
+    return NULL;
+}
+
+int io_image_command(io_image_t *img, const char *line, uint64_t now_ns, unsigned flags)
+{
+    int operate_only = (flags & IO_CMD_OPERATE_ONLY) != 0;
     char copy[128];
     char *tok[6];
     int n = 0;
@@ -183,6 +200,10 @@ int io_image_command(io_image_t *img, const char *line, uint64_t now_ns)
         return 0;
     }
 
+    /* Pressing a button is a timed force; anything else needs FORCE. */
+    if (operate_only && !(n == 6 && strcmp(tok[0], "force") == 0)) {
+        return EPERM;
+    }
     if (n == 2 && strcmp(tok[0], "release") == 0 && strcmp(tok[1], "all") == 0) {
         img->force_mask = 0;
         img->force_val = 0;
@@ -223,14 +244,30 @@ int io_image_command(io_image_t *img, const char *line, uint64_t now_ns)
         if (bit < 0) {
             return EINVAL;
         }
+        uint32_t m = 1u << bit;
+        if (on && (m & SAFETY_DI_MASK)) {
+            return EPERM;
+        }
         /* A timed press never overrides a plain force: it would end that
          * force when it runs out, and a client allowed only to press START
          * or STOP (operate) could release a maintenance force. */
-        if (for_ms && (img->force_mask & (1u << bit)) && img->force_until[bit] == 0) {
+        int forced = (img->force_mask & m) != 0;
+        if (for_ms && forced && img->force_until[bit] == 0) {
             return EBUSY;
         }
-        img->force_mask |= 1u << bit;
-        img->force_until[bit] = for_ms ? now_ns + for_ms * 1000000ULL : 0;
+        uint64_t until = for_ms ? now_ns + for_ms * 1000000ULL : 0;
+        if (operate_only && forced) {
+            /* The same holds for a timed maintenance force: a press may only
+             * extend one with the same value, never replace or shorten it. */
+            if (((img->force_val & m) != 0) != on) {
+                return EBUSY;
+            }
+            if (until < img->force_until[bit]) {
+                until = img->force_until[bit];
+            }
+        }
+        img->force_mask |= m;
+        img->force_until[bit] = until;
         if (on) {
             img->force_val |= 1u << bit;
         } else {

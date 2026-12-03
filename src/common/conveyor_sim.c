@@ -19,6 +19,7 @@ void sim_default_params(sim_params_t *p)
     p->pe_outfeed = 2.9;
     p->arrival_s = 2.0;
     p->queue_max = 5;
+    p->c2_speed = 0.6;   /* a little faster than C1, so totes leave with a gap */
     p->ds_ready_s = 8.0;
     p->ds_busy_s = 3.0;
 }
@@ -44,6 +45,11 @@ int sim_downstream_ready(const conveyor_sim_t *s)
     return fmod(s->t, s->p.ds_ready_s + s->p.ds_busy_s) < s->p.ds_ready_s;
 }
 
+int sim_transfer_open(const conveyor_sim_t *s)
+{
+    return s->v2 > 0.05 && sim_downstream_ready(s);
+}
+
 int sim_pe_blocked(const conveyor_sim_t *s, double pos)
 {
     for (int i = 0; i < s->n; i++) {
@@ -61,6 +67,9 @@ void sim_inputs(const conveyor_sim_t *s, plc_inputs_t *in)
     if (s->v > 0.05) {
         in->di |= PLC_BIT(DI_MOTOR_FB);
     }
+    if (s->v2 > 0.05) {
+        in->di |= PLC_BIT(DI_MOTOR2_FB);
+    }
     if (sim_pe_blocked(s, s->p.pe_infeed)) {
         in->di |= PLC_BIT(DI_PE_INFEED);
     }
@@ -74,6 +83,7 @@ void sim_inputs(const conveyor_sim_t *s, plc_inputs_t *in)
     in->ai[AI_TOTES_ON_BELT] = (int16_t)s->n;
     in->ai[AI_INFEED_QUEUE] = (int16_t)s->queue;
     in->ai[AI_DELIVERED] = (int16_t)(s->delivered % 32768);
+    in->ai[AI_C2_SPEED_MMS] = (int16_t)lround(s->v2 * 1000.0);
 }
 
 void sim_set_jam(conveyor_sim_t *s, int on)
@@ -86,20 +96,25 @@ void sim_set_motor_broken(conveyor_sim_t *s, int on)
     s->motor_broken = on != 0;
 }
 
-static void ramp_motor(conveyor_sim_t *s, int run, double dt)
+void sim_set_motor2_broken(conveyor_sim_t *s, int on)
 {
-    double target = (run && !s->motor_broken) ? s->p.speed : 0.0;
-    if (s->v < target) {
-        s->v = fmin(target, s->v + s->p.accel * dt);
-    } else if (s->v > target) {
-        s->v = fmax(target, s->v - s->p.decel * dt);
+    s->motor2_broken = on != 0;
+}
+
+static void ramp_motor(const conveyor_sim_t *s, double *v, double speed, int run, double dt)
+{
+    double target = run ? speed : 0.0;
+    if (*v < target) {
+        *v = fmin(target, *v + s->p.accel * dt);
+    } else if (*v > target) {
+        *v = fmax(target, *v - s->p.decel * dt);
     }
 }
 
 static void move_totes(conveyor_sim_t *s, double dt)
 {
     double d = s->v * dt;
-    int ready = sim_downstream_ready(s);
+    int ready = sim_transfer_open(s);
 
     for (int i = 0; i < s->n; i++) {
         double x = s->tote[i];
@@ -108,6 +123,12 @@ static void move_totes(conveyor_sim_t *s, double dt)
             /* The end stop holds a tote that has not started across yet. */
             if (!ready && x <= s->p.belt_len) {
                 nx = fmin(nx, s->p.belt_len);
+            }
+            /* One that has started across rests on C2 too: the faster
+             * belt carries it, so it finishes crossing even when C1 has
+             * paused for a busy area after C2. */
+            if (x > s->p.belt_len) {
+                nx = x + fmax(s->v, s->v2) * dt;
             }
             /* Injected jam: the lead tote sticks once it reaches the
              * outfeed eye, and the belt slips under it. */
@@ -152,7 +173,10 @@ void sim_step(conveyor_sim_t *s, const plc_outputs_t *out, double dt)
         }
         s->next_arrival += s->p.arrival_s;
     }
-    ramp_motor(s, (out->dq & PLC_BIT(DQ_MOTOR_RUN)) != 0, dt);
+    ramp_motor(s, &s->v, s->p.speed,
+               (out->dq & PLC_BIT(DQ_MOTOR_RUN)) != 0 && !s->motor_broken, dt);
+    ramp_motor(s, &s->v2, s->p.c2_speed,
+               (out->dq & PLC_BIT(DQ_MOTOR2_RUN)) != 0 && !s->motor2_broken, dt);
     move_totes(s, dt);
     infeed(s, (out->dq & PLC_BIT(DQ_INFEED_RELEASE)) != 0);
 }
@@ -167,13 +191,16 @@ int sim_format(const conveyor_sim_t *s, const plc_outputs_t *out, char *buf, siz
     belt[BELT_CELLS] = '\0';
 
     return snprintf(buf, len,
-                    "queue=%d >|%s|> %s  speed=%dmm/s motor=%s release=%s "
-                    "on_belt=%d delivered=%llu PE=%d%d%s%s",
+                    "queue=%d >|%s|> %s  speed=%dmm/s motor=%s c2=%dmm/s m2=%s release=%s "
+                    "on_belt=%d delivered=%llu PE=%d%d%s%s%s",
                     s->queue, belt, sim_downstream_ready(s) ? "ready" : "busy ",
                     (int)lround(s->v * 1000.0),
                     (out->dq & PLC_BIT(DQ_MOTOR_RUN)) ? "on" : "off",
+                    (int)lround(s->v2 * 1000.0),
+                    (out->dq & PLC_BIT(DQ_MOTOR2_RUN)) ? "on" : "off",
                     (out->dq & PLC_BIT(DQ_INFEED_RELEASE)) ? "on" : "off",
                     s->n, (unsigned long long)s->delivered,
                     sim_pe_blocked(s, s->p.pe_infeed), sim_pe_blocked(s, s->p.pe_outfeed),
-                    s->jammed ? " [JAM]" : "", s->motor_broken ? " [MOTOR BROKEN]" : "");
+                    s->jammed ? " [JAM]" : "", s->motor_broken ? " [MOTOR BROKEN]" : "",
+                    s->motor2_broken ? " [M2 BROKEN]" : "");
 }

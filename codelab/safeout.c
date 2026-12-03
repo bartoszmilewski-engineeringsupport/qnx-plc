@@ -60,17 +60,21 @@ static int64_t now_ns(void)
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-/* Outputs off, owner gone. Called from the message loop only, so no lock. */
+/* Outputs off, owner gone. Called from the message loop only, so no lock.
+ * The outputs go off first and the message comes after: printf() can block
+ * (a full pipe, a slow terminal), and that must not keep them on. */
 static void go_safe(const char *why)
 {
+    pid_t pid = dev.owner_pid;
     double silent_ms = (now_ns() - dev.last_set) / 1e6;
-    printf("safeout: %s (pid %d, last update %.1f ms ago): outputs OFF\n", why, dev.owner_pid, silent_ms);
-    fflush(stdout);
     dev.outputs = 0;
     dev.owner = NULL;
     dev.owner_pid = 0;
     dev.trips++;
     dev.why = why;
+
+    printf("safeout: %s (pid %d, last update %.1f ms ago): outputs OFF\n", why, pid, silent_ms);
+    fflush(stdout);
 }
 
 /* cat /dev/safeout */
@@ -122,6 +126,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, iofunc_ocb_t *ocb)
     }
     if (msg->i.nbytes < sizeof(uint8_t)) {
         return EINVAL;
+    }
+    if (!(ocb->ioflag & _IO_FLAG_WR)) {
+        return EBADF;                 /* opened for reading only */
     }
     if (dev.owner != NULL && dev.owner != ocb) {
         return EBUSY;                 /* someone else drives the outputs */

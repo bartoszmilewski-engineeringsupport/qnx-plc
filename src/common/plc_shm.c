@@ -62,6 +62,11 @@ size_t plc_shm_ring_read(const plc_scan_shm_t *s, uint64_t *since, int32_t *dst,
     return n - skip;
 }
 
+int plc_sim_moved(const plc_sim_shm_t *a, const plc_sim_shm_t *b)
+{
+    return a->pid == b->pid && a->steps != b->steps;
+}
+
 void *plc_shm_map(const char *name, size_t size, int writer)
 {
     int fd = shm_open(name, writer ? O_RDWR | O_CREAT : O_RDONLY, 0644);

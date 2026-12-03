@@ -1,12 +1,5 @@
 # QNX-PLC: Devpost submission text
 
-> **Notes for Bart (delete this box before pasting into Devpost)**
-> - Check the *Inspiration* paragraph: it is written from what I know of your work, without naming any employer.
-> - Decide on *How AI was used*: keep, shorten or drop it. It is honest as written, and the judging criterion is called "Innovation & AI Creativity".
-> - Fill in the YouTube link once the video is up.
-> - Category: **Robotics & Medical**. Bonus fields: Best Use of QNX-specific Technologies (no field needed), Best Codelab/Tutorial: the codelab URL below.
-> - The links work once the repository is public. Upload `docs/hmi-jam.jpg` and `docs/plant3d.jpg` to Devpost's image gallery; Devpost does not load images from the repository.
-
 **Tagline:** A soft PLC for a warehouse conveyor on QNX 8.0: the controller, the I/O, the plant and the watchdog are separate processes, and any of them can crash or hang without the conveyor doing something unsafe.
 
 **Category:** Robotics & Medical
@@ -34,12 +27,14 @@ it.
 
 ## What it does
 
-QNX-PLC runs a 3 m belt conveyor with photo-eyes, a release gate, a motor
-with feedback, an e-stop and a downstream conveyor that is sometimes busy.
-The plant is simulated, so anyone can run it in QEMU.
+QNX-PLC runs a 3 m belt conveyor with photo-eyes, a release gate, an
+e-stop and two motors with feedback: M1 on the belt and M2 on the takeaway
+conveyor, which hands totes to an area that is sometimes busy. The plant is
+simulated, so anyone can run it in QEMU.
 
 - The PLC program runs every 10 ms: start and stop, e-stop, tote
-  release and accumulation, jam detection, motor feedback, latched faults
+  release and accumulation, jam detection, feedback from both motors, the
+  takeaway starting first and the belt stopping with it, latched faults
   that need an acknowledge, and no automatic start after power-up or a
   restart (IEC 60204-1).
 - The I/O is a QNX resource manager, `/dev/plc/io`. If the
@@ -65,7 +60,7 @@ The plant is simulated, so anyone can run it in QEMU.
   conveyor moving with the same live data. A Modbus TCP server connects
   the PLC to an outside SCADA.
 
-![The operator screen during an injected jam](hmi-jam.jpg)
+![The operator screen during an injected jam](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/raw/main/docs/hmi-jam.jpg)
 
 ## How I built it
 
@@ -103,16 +98,16 @@ and the 3D page uses three.js, bundled so the target needs no internet.
 
 | QNX area | Where | What |
 |---|---|---|
-| Real-time services | [src/scan/main.c](../src/scan/main.c) | `ChannelCreate`, `timer_create` with `SIGEV_PULSE_INIT`, `MsgReceivePulse` at `SCHED_FIFO` 50; `timer_getoverrun` counts missed periods; `trace_logi` marks each scan in the kernel trace |
-| Message passing | [src/common/plc_io.h](../src/common/plc_io.h), [src/scan/main.c](../src/scan/main.c), [src/sim/main.c](../src/sim/main.c) | the I/O exchange is one `devctl` message per scan; priority inheritance lets the I/O manager run at the caller's priority |
-| Resource managers | [src/iomgr/main.c](../src/iomgr/main.c) | `resmgr_attach` for `/dev/plc/io`; `iofunc` handlers for read, write and `devctl`; `io_close_ocb` drops the outputs when the controller's connection closes; `pulse_attach` + a timer pulse at priority 60 run the watchdog in the same dispatch loop |
-| Microkernel isolation | [src/super/main.c](../src/super/main.c), [src/common/supervise.c](../src/common/supervise.c) | `procmgr_event_notify_add(PROCMGR_EVENT_PROCESS_DEATH)` reports deaths; restart with back-off; a status request on a separate thread because a REPLY-blocked client of a channel with `_NTO_CHF_UNBLOCK` cannot be timed out |
-| Security policies | [src/iomgr/main.c](../src/iomgr/main.c), [src/super/main.c](../src/super/main.c), [image/secpol-plc.txt](../image/secpol-plc.txt), [image/secpol-system.txt](../image/secpol-system.txt) | `secpol_check_permission` on every I/O request (class `plc_io`); `secpol_posix_spawnattr_settypeid` and `posix_spawnattr_setcred` start each process with its own type and user; `src/attack/main.c` tries the attacks |
-| Boot customisation | [image/system_files.custom](../image/system_files.custom), [image/post_start.custom](../image/post_start.custom), [tools/build-image.sh](../tools/build-image.sh) | `mkqnximage` image with the PLC started at boot; power-on to first scan 4.2 s, measured from the target's own clock |
-| Tracing | [tools/load-test.sh](../tools/load-test.sh), [tools/trace-report.py](../tools/trace-report.py), [docs/load-test.txt](load-test.txt) | `tracelogger` during the load test, decoded with `traceprinter`: scheduling latency of the scan thread under load |
+| Real-time services | [src/scan/main.c](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/src/scan/main.c) | `ChannelCreate`, `timer_create` with `SIGEV_PULSE_INIT`, `MsgReceivePulse` at `SCHED_FIFO` 50; `timer_getoverrun` counts missed periods; `trace_logi` marks each scan in the kernel trace |
+| Message passing | [src/common/plc_io.h](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/src/common/plc_io.h), [src/scan/main.c](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/src/scan/main.c), [src/sim/main.c](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/src/sim/main.c) | the I/O exchange is one `devctl` message per scan; priority inheritance lets the I/O manager run at the caller's priority |
+| Resource managers | [src/iomgr/main.c](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/src/iomgr/main.c) | `resmgr_attach` for `/dev/plc/io`; `iofunc` handlers for read, write and `devctl`; `io_close_ocb` drops the outputs when the controller's connection closes; `pulse_attach` + a timer pulse at priority 60 run the watchdog in the same dispatch loop |
+| Microkernel isolation | [src/super/main.c](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/src/super/main.c), [src/common/supervise.c](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/src/common/supervise.c) | `procmgr_event_notify_add(PROCMGR_EVENT_PROCESS_DEATH)` reports deaths; restart with back-off; a status request on a separate thread because a REPLY-blocked client of a channel with `_NTO_CHF_UNBLOCK` cannot be timed out |
+| Security policies | [src/iomgr/main.c](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/src/iomgr/main.c), [src/super/main.c](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/src/super/main.c), [image/secpol-plc.txt](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/image/secpol-plc.txt), [image/secpol-system.txt](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/image/secpol-system.txt) | `secpol_check_permission` on every I/O request (class `plc_io`); `secpol_posix_spawnattr_settypeid` and `posix_spawnattr_setcred` start each process with its own type and user; `src/attack/main.c` tries the attacks |
+| Boot customisation | [image/system_files.custom](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/image/system_files.custom), [image/post_start.custom](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/image/post_start.custom), [tools/build-image.sh](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/tools/build-image.sh) | `mkqnximage` image with the PLC started at boot; power-on to first scan 4.2 s, measured from the target's own clock |
+| Tracing | [tools/load-test.sh](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/tools/load-test.sh), [tools/trace-report.py](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/tools/trace-report.py), [docs/load-test.txt](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/docs/load-test.txt) | `tracelogger` during the load test, decoded with `traceprinter`: scheduling latency of the scan thread under load |
 
 Build and run instructions (QNX SDP 8.0, `qcc -Vgcc_ntox86_64`, QEMU x86_64)
-are in the [README](../README.md#build).
+are in the [README](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/README.md#build).
 
 ## Challenges I ran into
 

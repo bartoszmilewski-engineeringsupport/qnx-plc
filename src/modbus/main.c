@@ -5,18 +5,24 @@
  * STOP, which press the same buttons as the web HMI: timed forces in
  * plc-iomgr. The register map is in modbus.h.
  *
- * One thread, select() over up to -c clients; a client idle for 60 s is
- * dropped. It runs at a normal priority: the PLC never waits for it. There is
- * no login (Modbus has none): keep it on a trusted network. With -U it gives
- * up root once the port is bound; plc-iomgr then lets it read and press
- * START/STOP, nothing else (plc_access.h).
+ * One thread, select() over up to -c clients; a client idle for 60 s, or
+ * whose request is not whole 5 s after its first byte, is dropped, and when
+ * all slots are taken a new client replaces the one idle longest. It runs at
+ * a normal priority: the PLC never waits for it. There is no login (Modbus
+ * has none), so:
+ *   - it is read-only unless started with -W (START and STOP coils);
+ *   - -A addr/prefix (repeatable) lists the clients that may connect; the
+ *     others are closed at once. No -A: anyone (a development run).
+ * With -U it gives up root once the port is bound; plc-iomgr then lets it
+ * read and press START/STOP, nothing else (plc_access.h).
  *
- * Usage: plc-modbus [-p port] [-a address] [-c max_clients] [-U uid:gid]
+ * Usage: plc-modbus [-p port] [-a address] [-c max_clients] [-U uid:gid] [-W] [-A addr/prefix]...
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,12 +37,11 @@
 
 #include "hmi_api.h"
 #include "modbus.h"
+#include "net_guard.h"
 #include "plc_access.h"
 #include "plc_io.h"
 #include "plc_shm.h"
 
-#define IDLE_MS     60000
-#define FRAME_MS    5000     /* a request must be complete within this */
 #define PRESS_MS    250      /* a button pressed again sooner is already pressed */
 #define MAX_CLIENTS 64
 
@@ -52,6 +57,9 @@ typedef struct {
 static volatile sig_atomic_t g_stop;
 static int g_io_fd = -1;
 static const plc_scan_shm_t *g_scan;
+static int g_writes;                 /* -W: the command coils may be written */
+static ng_allow_t g_allow;           /* -A */
+static ng_ratelimit_t g_log_rl;      /* connection log lines */
 
 static void on_signal(int sig)
 {
@@ -64,6 +72,24 @@ static uint64_t now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+/* A connection log line, rate-limited: a client connecting in a loop must
+ * not fill the disk. Commands are logged by press(), always. */
+static void conn_log(const char *fmt, ...)
+{
+    unsigned held;
+    int ok = ng_log_ok(&g_log_rl, now_ms(), &held);
+    if (held > 0) {
+        printf("plc-modbus: %u connection messages suppressed\n", held);
+    }
+    if (ok) {
+        va_list ap;
+        va_start(ap, fmt);
+        vprintf(fmt, ap);
+        va_end(ap);
+    }
+    fflush(stdout);
 }
 
 static int io_fd(void)
@@ -186,8 +212,7 @@ static int send_all(int fd, const uint8_t *p, size_t n)
 
 static void drop(client_t *c, const char *why)
 {
-    printf("plc-modbus: %s disconnected (%s)\n", c->peer, why);
-    fflush(stdout);
+    conn_log("plc-modbus: %s disconnected (%s)\n", c->peer, why);
     close(c->fd);
     c->fd = -1;
 }
@@ -219,7 +244,7 @@ static void serve(client_t *c)
         static uint8_t resp[MB_ADU_MAX];
         uint32_t cmds;
         gather(&img);
-        size_t rlen = mb_answer(&img, c->buf, (size_t)len, resp, &cmds);
+        size_t rlen = mb_answer(&img, g_writes, c->buf, (size_t)len, resp, &cmds);
         if (cmds != 0 && press(cmds, c->peer) != 0) {
             rlen = mb_exception(c->buf, MB_EX_DEVICE, resp);
         }
@@ -248,9 +273,18 @@ static void accept_client(int lfd, client_t *clients, int max)
         return;
     }
     char peer[48];
-    char ip[INET_ADDRSTRLEN] = "?";
-    inet_ntop(AF_INET, &sin.sin_addr, ip, sizeof ip);
-    snprintf(peer, sizeof peer, "%s:%u", ip, (unsigned)ntohs(sin.sin_port));
+    uint32_t addr = ntohl(sin.sin_addr.s_addr);
+    ng_format_peer(peer, sizeof peer, addr, ntohs(sin.sin_port));
+    if (!ng_allowed(&g_allow, addr)) {
+        conn_log("plc-modbus: %s refused (not in the -A list)\n", peer);
+        close(fd);
+        return;
+    }
+    if (fd >= FD_SETSIZE) {
+        conn_log("plc-modbus: %s refused (no descriptor for select)\n", peer);
+        close(fd);
+        return;
+    }
 
     client_t *c = NULL;
     for (int i = 0; i < max; i++) {
@@ -259,11 +293,15 @@ static void accept_client(int lfd, client_t *clients, int max)
             break;
         }
     }
-    if (c == NULL || fd >= FD_SETSIZE) {
-        printf("plc-modbus: %s refused (%d clients already)\n", peer, max);
-        fflush(stdout);
-        close(fd);
-        return;
+    if (c == NULL) {
+        /* Full: the client idle longest makes room. Refusing the new one
+         * instead would let a few idle sockets lock the SCADA out. */
+        uint64_t last[MAX_CLIENTS];
+        for (int i = 0; i < max; i++) {
+            last[i] = clients[i].last_ms;
+        }
+        c = &clients[mb_evict(last, max)];
+        drop(c, "idle longest, room for a new client");
     }
     struct timeval tv = { 1, 0 };
     int one = 1;
@@ -274,8 +312,7 @@ static void accept_client(int lfd, client_t *clients, int max)
     c->frame_ms = 0;
     c->last_ms = now_ms();
     memcpy(c->peer, peer, sizeof c->peer);
-    printf("plc-modbus: %s connected\n", peer);
-    fflush(stdout);
+    conn_log("plc-modbus: %s connected\n", peer);
 }
 
 int main(int argc, char **argv)
@@ -286,14 +323,22 @@ int main(int argc, char **argv)
     const char *drop_to = NULL;
     uint32_t uid = 0, gid = 0;
     int c;
-    while ((c = getopt(argc, argv, "p:a:c:U:h")) != -1) {
+    while ((c = getopt(argc, argv, "p:a:c:U:WA:h")) != -1) {
         switch (c) {
         case 'p': port = atoi(optarg); break;
         case 'a': addr = optarg; break;
         case 'c': max = atoi(optarg); break;
         case 'U': drop_to = optarg; break;
+        case 'W': g_writes = 1; break;
+        case 'A':
+            if (ng_allow_add(&g_allow, optarg) != 0) {
+                fprintf(stderr, "plc-modbus: -A %s: not addr/prefix, or more than %d\n", optarg, NG_ALLOW_MAX);
+                return EXIT_FAILURE;
+            }
+            break;
         default:
-            fprintf(stderr, "usage: %s [-p port (502)] [-a address (0.0.0.0)] [-c max clients (8)] [-U uid:gid]\n",
+            fprintf(stderr, "usage: %s [-p port (502)] [-a address (0.0.0.0)] [-c max clients (8)] [-U uid:gid]\n"
+                            "          [-W (START/STOP coils writable)] [-A client addr/prefix, repeatable]\n",
                     argv[0]);
             return EXIT_FAILURE;
         }
@@ -333,7 +378,16 @@ int main(int argc, char **argv)
     for (int i = 0; i < MAX_CLIENTS; i++) {
         clients[i].fd = -1;
     }
-    printf("plc-modbus: Modbus TCP on %s:%d, up to %d clients, uid %d\n", addr, port, max, (int)getuid());
+    printf("plc-modbus: Modbus TCP on %s:%d, up to %d clients, uid %d, %s\n", addr, port, max, (int)getuid(),
+           g_writes ? "START/STOP writable (-W)" : "read-only");
+    if (g_allow.n == 0) {
+        printf("plc-modbus: clients from any address (no -A)\n");
+    }
+    for (int i = 0; i < g_allow.n; i++) {
+        char net[24];
+        ng_format_net(net, sizeof net, &g_allow.net[i]);
+        printf("plc-modbus: clients allowed from %s\n", net);
+    }
     fflush(stdout);
 
     while (!g_stop) {
@@ -355,19 +409,22 @@ int main(int argc, char **argv)
         if (n > 0 && FD_ISSET(lfd, &rd)) {
             accept_client(lfd, clients, max);
         }
-        uint64_t now = now_ms();
         for (int i = 0; i < max; i++) {
             client_t *cl = &clients[i];
-            if (cl->fd == -1) {
-                continue;
-            }
-            if (n > 0 && FD_ISSET(cl->fd, &rd)) {
+            if (cl->fd != -1 && n > 0 && FD_ISSET(cl->fd, &rd)) {
                 serve(cl);
-            } else if (cl->used > 0 && now > cl->frame_ms + FRAME_MS) {
-                drop(cl, "incomplete request");
-            } else if (now > cl->last_ms + IDLE_MS) {
-                drop(cl, "idle");
             }
+            /* Every time, also after serve(): a client trickling a byte at
+             * a time is always readable, and must still be timed out. */
+            const char *why = cl->fd != -1 ? mb_timed_out(cl->used, cl->frame_ms, cl->last_ms, now_ms()) : NULL;
+            if (why != NULL) {
+                drop(cl, why);
+            }
+        }
+        unsigned held = ng_log_held(&g_log_rl, now_ms());
+        if (held > 0) {
+            printf("plc-modbus: %u connection messages suppressed\n", held);
+            fflush(stdout);
         }
     }
 
@@ -377,6 +434,9 @@ int main(int argc, char **argv)
         }
     }
     close(lfd);
+    if (g_log_rl.held > 0) {
+        printf("plc-modbus: %u connection messages suppressed\n", g_log_rl.held);
+    }
     printf("plc-modbus: stopped\n");
     return EXIT_SUCCESS;
 }

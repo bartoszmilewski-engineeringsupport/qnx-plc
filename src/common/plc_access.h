@@ -6,13 +6,15 @@
  *
  *   control  claim the outputs and exchange the image each scan   plc-scan
  *   field    write the field inputs, read the outputs             plc-sim
- *   force    force or release any input (maintenance, e-stop)     plc-hmi
+ *   force    force or release any input (maintenance)             none in the boot image
  *   operate  press START or STOP: a short timed force of DI0/DI1   plc-hmi, plc-modbus
+ *   estop    press or reset the simulated e-stop: DI2 off, release plc-hmi
  *   read     read the image and its status                         plc-hmi, plc-modbus, plc-super
  *
  * plc-super starts each process as its own security type and user (table
  * below), so a compromised Modbus server can press STOP like any Modbus
- * master, but cannot force an input, take the outputs or kill the PLC.
+ * master, but cannot force an input, take the outputs or kill the PLC; a
+ * compromised HMI can press its buttons, but cannot hold an input on.
  *
  * Pure C with no OS calls: unit-tested on the host.
  */
@@ -29,6 +31,7 @@ typedef enum {
     PLC_PERM_FORCE,
     PLC_PERM_OPERATE,
     PLC_PERM_READ,
+    PLC_PERM_ESTOP,
     PLC_PERM_COUNT
 } plc_perm_t;
 
@@ -40,7 +43,8 @@ const char *plc_perm_name(plc_perm_t p);
 
 /* The permission one command line written to /dev/plc/io needs: OPERATE for
  * "force di 0 on for MS" (START) or "force di 1 off for MS" (STOP) with
- * MS <= PLC_OPERATE_MAX_MS, FORCE for anything else. */
+ * MS <= PLC_OPERATE_MAX_MS, ESTOP for "force di 2 off" (e-stop pressed) or
+ * "release di 2" (e-stop reset), FORCE for anything else. */
 plc_perm_t plc_cmd_perm(const char *line);
 
 /* How plc-super starts a PLC process when it runs them separated (-S). */

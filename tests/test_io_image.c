@@ -93,16 +93,16 @@ static void test_forces_override_field_inputs(void)
     io_image_init(&img, TIMEOUT);
     io_image_field_exchange(&img, &field, &(plc_outputs_t){0}, 0);
 
-    CHECK(io_image_command(&img, "force di 0 off", 0) == 0);
-    CHECK(io_image_command(&img, "force di 31 on\n", 0) == 0);
+    CHECK(io_image_command(&img, "force di 0 off", 0, 0) == 0);
+    CHECK(io_image_command(&img, "force di 31 on\n", 0, 0) == 0);
     io_image_inputs(&img, &got, 0);
     CHECK(got.di == 0x8000000E);
 
-    CHECK(io_image_command(&img, "release di 0", 0) == 0);
+    CHECK(io_image_command(&img, "release di 0", 0, 0) == 0);
     io_image_inputs(&img, &got, 0);
     CHECK(got.di == 0x8000000F);
 
-    CHECK(io_image_command(&img, "release all", 0) == 0);
+    CHECK(io_image_command(&img, "release all", 0, 0) == 0);
     io_image_inputs(&img, &got, 0);
     CHECK(got.di == 0x0F);
     CHECK(img.force_mask == 0);
@@ -112,17 +112,17 @@ static void test_bad_commands_are_rejected(void)
 {
     io_image_t img;
     io_image_init(&img, TIMEOUT);
-    CHECK(io_image_command(&img, "force di 32 on", 0) == EINVAL);
-    CHECK(io_image_command(&img, "force di -1 on", 0) == EINVAL);
-    CHECK(io_image_command(&img, "force di 3 maybe", 0) == EINVAL);
-    CHECK(io_image_command(&img, "force dq 3 on", 0) == EINVAL);
-    CHECK(io_image_command(&img, "force di 3 on extra", 0) == EINVAL);
-    CHECK(io_image_command(&img, "force di 3x on", 0) == EINVAL);
-    CHECK(io_image_command(&img, "explode", 0) == EINVAL);
-    CHECK(io_image_command(&img, "", 0) == 0);
-    CHECK(io_image_command(&img, "   # comment", 0) == 0);
-    CHECK(io_image_command(&img, "force di 1 1", 0) == 0);
-    CHECK(img.force_mask == 0x2 && img.force_val == 0x2);
+    CHECK(io_image_command(&img, "force di 32 on", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di -1 on", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 3 maybe", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "force dq 3 on", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 3 on extra", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 3x on", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "explode", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "", 0, 0) == 0);
+    CHECK(io_image_command(&img, "   # comment", 0, 0) == 0);
+    CHECK(io_image_command(&img, "force di 3 1", 0, 0) == 0);
+    CHECK(img.force_mask == 0x8 && img.force_val == 0x8);
 }
 
 static void test_controller_close_goes_safe(void)
@@ -232,7 +232,7 @@ static void test_format_shows_state(void)
     CHECK(strstr(buf, "state: SAFE (no controller)") != NULL);
 
     io_image_claim(&img, CTRL, 4242, 0);
-    io_image_command(&img, "force di 0 on", 0);
+    io_image_command(&img, "force di 0 on", 0, 0);
     io_image_format(&img, buf, sizeof buf, 0);
     CHECK(strstr(buf, "state: RUN") != NULL);
     CHECK(strstr(buf, "pid 4242") != NULL);
@@ -327,16 +327,16 @@ static void test_snapshot_shows_what_both_sides_see(void)
     io_image_init(&img, TIMEOUT);
     io_image_claim(&img, CTRL, 42, 0);
     io_image_field_exchange(&img, &in, &out, 1 * MS);
-    CHECK(io_image_command(&img, "force di 1 on", 0) == 0);
+    CHECK(io_image_command(&img, "force di 3 on", 0, 0) == 0);
     io_image_ctrl_exchange(&img, CTRL, &ctrl, &ctrl_in, 2 * MS);
 
     io_image_snapshot(&img, &snap, 3 * MS);
     CHECK(snap.st.controller_pid == 42);
-    CHECK(snap.in.di == 0x7);                 /* field 0x5 plus forced bit 1 */
+    CHECK(snap.in.di == 0xD);                 /* field 0x5 plus forced bit 3 */
     CHECK(snap.in.status == PLC_STATUS_FIELD_OK);
     CHECK(snap.out.dq == 0x9);
     CHECK(snap.ctrl_out.dq == 0x9);
-    CHECK(snap.force_mask == 0x2 && snap.force_val == 0x2);
+    CHECK(snap.force_mask == 0x8 && snap.force_val == 0x8);
 
     /* Safe: the field sees 0. */
     io_image_release(&img, CTRL);
@@ -350,7 +350,7 @@ static void test_timed_force_ends_by_itself(void)
     io_image_t img;
     plc_inputs_t in;
     io_image_init(&img, TIMEOUT);
-    CHECK(io_image_command(&img, "force di 0 on for 500", 1000 * MS) == 0);
+    CHECK(io_image_command(&img, "force di 0 on for 500", 1000 * MS, 0) == 0);
     io_image_inputs(&img, &in, 1000 * MS);
     CHECK(in.di & 1u);
     io_image_check(&img, 1499 * MS);
@@ -362,24 +362,146 @@ static void test_timed_force_ends_by_itself(void)
     CHECK(img.force_mask == 0);
 
     /* A plain force stays; a later plain force cancels the timer. */
-    CHECK(io_image_command(&img, "force di 1 off for 100", 0) == 0);
-    CHECK(io_image_command(&img, "force di 1 off", 0) == 0);
+    CHECK(io_image_command(&img, "force di 1 off for 100", 0, 0) == 0);
+    CHECK(io_image_command(&img, "force di 1 off", 0, 0) == 0);
     io_image_check(&img, 1000 * MS);
     CHECK(img.force_mask == 0x2);
 
     /* A press cannot override or end a plain (maintenance) force: plc-modbus
      * may press buttons but not release forces (plc_access.h). */
-    CHECK(io_image_command(&img, "force di 1 on for 100", 1000 * MS) == EBUSY);
+    CHECK(io_image_command(&img, "force di 0 off", 1000 * MS, 0) == 0);
+    CHECK(io_image_command(&img, "force di 0 on for 100", 1000 * MS, 0) == EBUSY);
     io_image_check(&img, 2000 * MS);
-    CHECK(img.force_mask == 0x2);
-    CHECK((img.force_val & 0x2) == 0);
-    CHECK(img.force_until[1] == 0);
+    CHECK(img.force_mask == 0x3);
+    CHECK((img.force_val & 0x3) == 0);
+    CHECK(img.force_until[0] == 0);
 
-    CHECK(io_image_command(&img, "force di 0 on for 0", 0) == EINVAL);
-    CHECK(io_image_command(&img, "force di 0 on for 60001", 0) == EINVAL);
-    CHECK(io_image_command(&img, "force di 0 on for 5x", 0) == EINVAL);
-    CHECK(io_image_command(&img, "force di 0 on in 5", 0) == EINVAL);
-    CHECK(io_image_command(&img, "force di 0 on for", 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 0 on for 0", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 0 on for 60001", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 0 on for 5x", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 0 on in 5", 0, 0) == EINVAL);
+    CHECK(io_image_command(&img, "force di 0 on for", 0, 0) == EINVAL);
+}
+
+static void test_safety_inputs_cannot_be_forced_on(void)
+{
+    /* DI1 (STOP, normally closed) and DI2 (e-stop chain, normally closed)
+     * stop the line when 0. Forced to 1 they could never stop it, so only
+     * the safe value, 0, may be forced; that is also a pressed button. */
+    io_image_t img;
+    io_image_init(&img, TIMEOUT);
+    CHECK(io_image_command(&img, "force di 1 on", 0, 0) == EPERM);
+    CHECK(io_image_command(&img, "force di 1 1", 0, 0) == EPERM);
+    CHECK(io_image_command(&img, "force di 2 on", 0, 0) == EPERM);
+    CHECK(io_image_command(&img, "force di 2 on for 500", 0, 0) == EPERM);
+    CHECK(io_image_command(&img, "force di 1 on for 500", 0, IO_CMD_OPERATE_ONLY) == EPERM);
+    CHECK(img.force_mask == 0);
+
+    /* Off (pressed) is allowed, latched or timed, and so is releasing. */
+    CHECK(io_image_command(&img, "force di 2 off", 0, 0) == 0);
+    CHECK(io_image_command(&img, "force di 1 off for 500", 0, 0) == 0);
+    CHECK(img.force_mask == 0x6 && img.force_val == 0);
+    /* A forced-off e-stop cannot be turned into a forced-on one. */
+    CHECK(io_image_command(&img, "force di 2 on", 0, 0) == EPERM);
+    CHECK(img.force_mask == 0x6 && img.force_val == 0);
+    CHECK(io_image_command(&img, "release di 2", 0, 0) == 0);
+    CHECK(io_image_command(&img, "release all", 0, 0) == 0);
+    CHECK(img.force_mask == 0);
+
+    /* Other inputs may still be forced either way. */
+    CHECK(io_image_command(&img, "force di 0 on", 0, 0) == 0);
+    CHECK(io_image_command(&img, "force di 3 on", 0, 0) == 0);
+}
+
+static void test_estop_force_survives_trip_and_reclaim(void)
+{
+    /* A simulated e-stop is not dropped when the controller is lost or a
+     * new one claims: the line must not see it released by itself. */
+    io_image_t img;
+    plc_inputs_t field = inputs(0x6), got;   /* STOP and e-stop chain closed */
+    io_image_init(&img, TIMEOUT);
+    io_image_field_exchange(&img, &field, &(plc_outputs_t){0}, 0);
+    io_image_claim(&img, CTRL, 100, 0);
+    CHECK(io_image_command(&img, "force di 2 off", 0, 0) == 0);
+    io_image_check(&img, 500 * MS);                      /* watchdog trip */
+    CHECK(img.safe == IO_SAFE_TIMEOUT);
+    CHECK(io_image_claim(&img, OTHER, 200, 501 * MS) == 0);
+    CHECK(io_image_ctrl_exchange(&img, OTHER, &(plc_outputs_t){0}, &got, 502 * MS) == 0);
+    CHECK((got.di & 0x4) == 0);                          /* still pressed */
+    CHECK(got.di & 0x2);
+}
+
+static void test_press_does_not_overwrite_a_maintenance_force(void)
+{
+    io_image_t img;
+    io_image_init(&img, TIMEOUT);
+
+    /* Maintenance holds START released for 30 s (a timed force with FORCE). */
+    CHECK(io_image_command(&img, "force di 0 off for 30000", 0, 0) == 0);
+    /* An operator's START press (OPERATE only) must not replace it: when the
+     * press ran out it would end the maintenance force too. */
+    CHECK(io_image_command(&img, "force di 0 on for 500", 1000 * MS, IO_CMD_OPERATE_ONLY) == EBUSY);
+    CHECK(img.force_mask == 0x1 && img.force_val == 0);
+    CHECK(img.force_until[0] == 30000 * MS);
+    io_image_check(&img, 2000 * MS);
+    CHECK(img.force_mask == 0x1);
+
+    /* The same with a plain force: EBUSY, unchanged. */
+    CHECK(io_image_command(&img, "force di 0 on", 2000 * MS, 0) == 0);
+    CHECK(io_image_command(&img, "force di 0 on for 500", 2000 * MS, IO_CMD_OPERATE_ONLY) == EBUSY);
+    CHECK(img.force_until[0] == 0);
+    CHECK(io_image_command(&img, "release all", 2000 * MS, 0) == 0);
+
+    /* A press in the same direction may extend a timed force, never shorten it. */
+    CHECK(io_image_command(&img, "force di 0 on for 30000", 0, 0) == 0);
+    CHECK(io_image_command(&img, "force di 0 on for 500", 1000 * MS, IO_CMD_OPERATE_ONLY) == 0);
+    CHECK(img.force_until[0] == 30000 * MS);
+    CHECK(io_image_command(&img, "force di 0 on for 1000", 29500 * MS, IO_CMD_OPERATE_ONLY) == 0);
+    CHECK(img.force_until[0] == 30500 * MS);
+    CHECK(img.force_mask == 0x1 && img.force_val == 0x1);
+}
+
+static void test_presses_repeat_and_maintenance_overrides(void)
+{
+    io_image_t img;
+    io_image_init(&img, TIMEOUT);
+
+    /* Pressing START twice keeps it pressed until the later end. */
+    CHECK(io_image_command(&img, "force di 0 on for 500", 0, IO_CMD_OPERATE_ONLY) == 0);
+    CHECK(io_image_command(&img, "force di 0 on for 500", 300 * MS, IO_CMD_OPERATE_ONLY) == 0);
+    CHECK(img.force_until[0] == 800 * MS);
+    io_image_check(&img, 799 * MS);
+    CHECK(img.force_mask == 0x1);
+    io_image_check(&img, 800 * MS);
+    CHECK(img.force_mask == 0);
+
+    /* A press of another button on a free bit works. */
+    CHECK(io_image_command(&img, "force di 1 off for 500", 0, IO_CMD_OPERATE_ONLY) == 0);
+    CHECK(img.force_mask == 0x2 && img.force_val == 0);
+
+    /* A writer with FORCE may still replace a timed force. */
+    CHECK(io_image_command(&img, "force di 0 on for 500", 0, IO_CMD_OPERATE_ONLY) == 0);
+    CHECK(io_image_command(&img, "force di 0 off for 5000", 0, 0) == 0);
+    CHECK(img.force_until[0] == 5000 * MS && (img.force_val & 0x1) == 0);
+
+    /* Operate-only gets presses and nothing else, whatever the caller checked. */
+    io_image_init(&img, TIMEOUT);
+    CHECK(io_image_command(&img, "force di 0 on", 0, IO_CMD_OPERATE_ONLY) == EPERM);
+    CHECK(io_image_command(&img, "release di 0", 0, IO_CMD_OPERATE_ONLY) == EPERM);
+    CHECK(io_image_command(&img, "release all", 0, IO_CMD_OPERATE_ONLY) == EPERM);
+    CHECK(img.force_mask == 0);
+}
+
+static void test_scan_must_fit_the_watchdog(void)
+{
+    /* The defaults: 10 ms at 50 under a 100 ms watchdog at 60. */
+    CHECK(io_watchdog_fits(10000, 50, 100, 60) == NULL);
+    CHECK(io_watchdog_fits(20000, 59, 100, 60) == NULL);     /* exactly 5 periods */
+    CHECK(io_watchdog_fits(20001, 50, 100, 60) != NULL);     /* fewer than 5 periods */
+    CHECK(io_watchdog_fits(100000, 50, 100, 60) != NULL);
+    CHECK(io_watchdog_fits(10000, 60, 100, 60) != NULL);     /* the watchdog must preempt */
+    CHECK(io_watchdog_fits(10000, 61, 100, 60) != NULL);
+    CHECK(io_watchdog_fits(1000000, 50, 60000, 60) == NULL);
 }
 
 int main(void)
@@ -402,5 +524,10 @@ int main(void)
     test_status_names_the_silent_controller();
     test_snapshot_shows_what_both_sides_see();
     test_timed_force_ends_by_itself();
+    test_safety_inputs_cannot_be_forced_on();
+    test_estop_force_survives_trip_and_reclaim();
+    test_press_does_not_overwrite_a_maintenance_force();
+    test_presses_repeat_and_maintenance_overrides();
+    test_scan_must_fit_the_watchdog();
     return check_summary("io_image");
 }

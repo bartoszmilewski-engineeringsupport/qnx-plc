@@ -1,11 +1,15 @@
 /* The conveyor PLC program: what plc-scan runs every scan.
  *
  *   Start (rising edge) runs the line; stop or e-stop stops it.
- *   The belt pauses while a tote waits at the outfeed eye and the downstream
- *   conveyor is busy, and runs on when it is ready.
+ *   Two motors: M1 drives the belt C1, M2 the takeaway conveyor C2. C2 runs
+ *   whenever the line runs, and C1 only while C2 reports running: C2 starts
+ *   first, and if C2 stops, C1 stops with it, so no tote is pushed onto a
+ *   belt that is not moving.
+ *   C1 pauses while a tote waits at the outfeed eye and the area after C2
+ *   is busy, and runs on when it is ready.
  *   Totes are released from the infeed while the belt runs and the infeed
  *   eye is clear.
- *   Faults stop the line and latch: e-stop, no motor feedback, and a jam
+ *   Faults stop the line and latch: e-stop, no feedback from M1 or M2, a jam
  *   (a photo-eye blocked too long while the belt runs). A start press
  *   acknowledges a fault (for the e-stop, only once it is released) and
  *   leaves the line stopped; the next press starts. A jam that was not
@@ -39,6 +43,7 @@ typedef enum {
     CONV_FAULT_JAM_IN  = 3,   /* infeed eye blocked too long while running */
     CONV_FAULT_JAM_OUT = 4,   /* outfeed eye blocked too long while running */
     CONV_FAULT_IO      = 5,   /* field I/O lost while running */
+    CONV_FAULT_MOTOR2  = 6,   /* M2 (C2) commanded but no running feedback */
 } conv_fault_t;
 
 /* Process image words the program writes for an HMI (the plant ignores them). */
@@ -57,11 +62,13 @@ typedef struct {
     conv_state_t  state;
     conv_fault_t  fault;
     int           prev_start;      /* for the start edge */
-    uint32_t      motor_wait_ms;   /* motor commanded, feedback not yet seen */
+    uint32_t      motor_wait_ms;   /* M1 commanded, feedback not yet seen */
+    uint32_t      motor2_wait_ms;  /* M2 commanded, feedback not yet seen */
     uint32_t      pe_in_ms;        /* eye blocked with the belt running */
     uint32_t      pe_out_ms;
     uint32_t      clock_ms;        /* for lamp flashing */
-    int           motor_cmd;       /* last scan's motor command */
+    int           motor_cmd;       /* last scan's M1 command */
+    int           motor2_cmd;      /* last scan's M2 command */
 } conv_prog_t;
 
 void conv_default_params(conv_params_t *p);

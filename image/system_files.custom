@@ -16,6 +16,7 @@
 [uid=0 gid=0 dperms=0755 type=dir] share/plc/hmi
 [uid=0 gid=0 perms=0444] share/plc/hmi/plant3d.js=@PLC@/tools/target/hmi/plant3d.js
 [uid=0 gid=0 perms=0444] share/plc/hmi/conveyor.glb=@PLC@/tools/target/hmi/conveyor.glb
+[uid=0 gid=0 perms=0444] share/plc/hmi/THIRD_PARTY_NOTICES=@PLC@/THIRD_PARTY_NOTICES
 [uid=0 gid=0 perms=0555] bin/plc-attack=@PLC@/build/gcc_ntox86_64/plc-attack
 [uid=0 gid=0 perms=0555] share/plc/attack.sh=@PLC@/tools/target/attack.sh
 [uid=0 gid=0 perms=0555] share/plc/load.sh=@PLC@/tools/target/load.sh

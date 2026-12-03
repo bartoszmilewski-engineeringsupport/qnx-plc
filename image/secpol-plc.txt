@@ -16,13 +16,16 @@ type plc_modbus_t;
 # What a client may ask plc-iomgr to do (plc_access.h):
 #   control  claim the outputs, exchange the image each scan
 #   field    write the field inputs (sensors), read the outputs to drive
-#   force    force or release any input
+#   force    force or release any input (a maintenance tool; no PLC type
+#            has it)
 #   operate  press START or STOP (a timed force of DI0/DI1, at most 1 s)
+#   estop    press or reset the simulated e-stop: exactly "force di 2 off"
+#            and "release di 2", never DI2 on
 #   read     read the image and its status
-class plc_io { control field force operate read };
+class plc_io { control field force operate estop read };
 
 allow plc_scan_t   plc_iomgr_t:plc_io { control };
 allow plc_sim_t    plc_iomgr_t:plc_io { field };
-allow plc_hmi_t    plc_iomgr_t:plc_io { force operate read };
+allow plc_hmi_t    plc_iomgr_t:plc_io { estop operate read };
 allow plc_modbus_t plc_iomgr_t:plc_io { operate read };
 allow plc_super_t  plc_iomgr_t:plc_io { read };

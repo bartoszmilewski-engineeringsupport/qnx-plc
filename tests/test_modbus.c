@@ -9,6 +9,7 @@
 
 static uint8_t g_resp[MB_ADU_MAX];
 static uint32_t g_cmds;
+static int g_writes = 1;   /* plc-modbus -W: the command coils may be written */
 
 /* Build an ADU: transaction 0x1234, unit 0x11, then the PDU bytes. */
 static size_t adu(uint8_t *buf, const uint8_t *pdu, size_t n)
@@ -29,7 +30,7 @@ static size_t ask(const mb_image_t *img, const uint8_t *pdu, size_t n)
 {
     uint8_t buf[MB_ADU_MAX];
     size_t len = adu(buf, pdu, n);
-    return mb_answer(img, buf, len, g_resp, &g_cmds);
+    return mb_answer(img, g_writes, buf, len, g_resp, &g_cmds);
 }
 
 /* The exception code of the response, or 0 if it is not an exception. */
@@ -205,6 +206,54 @@ static void test_write_coils(void)
     CHECK(g_cmds == 0);
 }
 
+static void test_read_only_by_default(void)
+{
+    mb_image_t img = sample();
+    g_writes = 0;
+    /* Without -W a write is an unknown function: nothing is pressed, and
+     * the master learns the server takes no commands. */
+    CHECK(exception(ask(&img, (const uint8_t[]){ 0x05, 0, MB_COIL_START, 0xFF, 0x00 }, 5)) == MB_EX_FUNCTION);
+    CHECK(g_resp[7] == 0x85 && g_cmds == 0);
+    CHECK(exception(ask(&img, (const uint8_t[]){ 0x05, 0, MB_COIL_STOP, 0xFF, 0x00 }, 5)) == MB_EX_FUNCTION);
+    CHECK(exception(ask(&img, (const uint8_t[]){ 0x05, 0, 0, 0xFF, 0x00 }, 5)) == MB_EX_FUNCTION);
+    CHECK(exception(ask(&img, (const uint8_t[]){ 0x0F, 0, MB_COIL_START, 0, 2, 1, 0x03 }, 7)) == MB_EX_FUNCTION);
+    CHECK(g_resp[7] == 0x8F && g_cmds == 0);
+    CHECK(exception(ask(&img, (const uint8_t[]){ 0x0F, 0, MB_COIL_START, 0 }, 4)) == MB_EX_FUNCTION);
+    /* Reads are unchanged. */
+    CHECK(exception(ask(&img, (const uint8_t[]){ 0x04, 0, 0, 0, 1 }, 5)) == 0);
+    CHECK(exception(ask(&img, (const uint8_t[]){ 0x01, 0, MB_COIL_START, 0, 2 }, 5)) == 0);
+    g_writes = 1;
+    CHECK(exception(ask(&img, (const uint8_t[]){ 0x05, 0, MB_COIL_START, 0xFF, 0x00 }, 5)) == 0);
+    CHECK(g_cmds == MB_CMD_START);
+}
+
+static void test_timeouts(void)
+{
+    uint64_t t = 1000000;
+    CHECK(mb_timed_out(0, 0, t, t) == NULL);
+    CHECK(mb_timed_out(0, 0, t, t + MB_IDLE_MS) == NULL);
+    CHECK(mb_timed_out(0, 0, t, t + MB_IDLE_MS + 1) != NULL);
+    /* A request begun, then trickled a byte at a time: each byte is
+     * activity, but the request must still be whole within MB_FRAME_MS. */
+    CHECK(mb_timed_out(3, t, t + MB_FRAME_MS, t + MB_FRAME_MS) == NULL);
+    const char *why = mb_timed_out(5, t, t + MB_FRAME_MS + 1, t + MB_FRAME_MS + 1);
+    CHECK(why != NULL && strcmp(why, "incomplete request") == 0);
+    why = mb_timed_out(0, 0, t, t + MB_IDLE_MS + 1);
+    CHECK(why != NULL && strcmp(why, "idle") == 0);
+}
+
+static void test_evict_idle_longest(void)
+{
+    uint64_t last[4] = { 500, 200, 900, 300 };
+    CHECK(mb_evict(last, 4) == 1);
+    last[1] = 1000;
+    CHECK(mb_evict(last, 4) == 3);
+    CHECK(mb_evict(last, 1) == 0);
+    CHECK(mb_evict(last, 0) == -1);
+    uint64_t same[3] = { 7, 7, 7 };
+    CHECK(mb_evict(same, 3) == 0);   /* a tie: the first */
+}
+
 static void test_build_image(void)
 {
     plc_io_snapshot_t io;
@@ -282,6 +331,9 @@ int main(void)
     test_exceptions();
     test_write_coil();
     test_write_coils();
+    test_read_only_by_default();
+    test_timeouts();
+    test_evict_idle_longest();
     test_build_image();
     return check_summary("modbus");
 }

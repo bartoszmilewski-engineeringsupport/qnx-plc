@@ -98,6 +98,34 @@ static void test_seqlock_read(void)
     CHECK(r.delivered == 42 && r.ntotes == 3);
 }
 
+static void test_sim_liveness_by_steps(void)
+{
+    plc_sim_shm_t a, b;
+    memset(&a, 0, sizeof a);
+    a.pid = 42;
+    a.steps = 1000;
+    /* Twelve days in, a float clock no longer moves by 50 ms; the step
+     * counter does, so the HMI does not take plc-sim for dead. */
+    a.t_s = 12 * 86400.0;
+    b = a;
+    b.t_s = a.t_s;
+    CHECK(!plc_sim_moved(&a, &b));
+    b.steps = a.steps + 5;
+    CHECK(plc_sim_moved(&a, &b));
+    /* Another plc-sim (or a reused pid) is not the one that moved. */
+    b.pid = 43;
+    CHECK(!plc_sim_moved(&a, &b));
+    /* The counter may wrap; it still moved. */
+    a.pid = b.pid = 7;
+    a.steps = UINT64_MAX;
+    b.steps = 2;
+    CHECK(plc_sim_moved(&a, &b));
+    /* The clock itself keeps 10 ms steps after 12 days. */
+    b.t_s = a.t_s + 0.01;
+    CHECK(b.t_s > a.t_s);
+    CHECK(sizeof a.t_s == sizeof(double));
+}
+
 static void test_map_writer_then_reader(void)
 {
     char name[64];
@@ -124,6 +152,7 @@ int main(void)
     test_ring_skips_overwritten();
     test_ring_restarts_when_writer_did();
     test_seqlock_read();
+    test_sim_liveness_by_steps();
     test_map_writer_then_reader();
     return check_summary("plc_shm");
 }

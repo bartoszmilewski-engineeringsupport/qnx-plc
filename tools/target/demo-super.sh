@@ -19,7 +19,7 @@ rm -f super.log plc-iomgr.log plc-sim.log plc-scan.log
 nohup plc-super -o /tmp/plc 'plc-iomgr' 'plc-sim -r 1000 -R 12 -B 3' 'plc-scan -r 5' \
     </dev/null >super.log 2>&1 &
 sleep 3
-echo "DQ bits: 0 motor, 1 green lamp, 2 red lamp, 3 infeed release"
+echo "DQ bits: 0 motor M1 (C1), 1 green lamp, 2 red lamp, 3 infeed release, 4 motor M2 (C2)"
 
 step "1. plc-super starts the I/O manager, then the plant and the PLC; start the line"
 sup

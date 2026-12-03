@@ -8,6 +8,11 @@
   modbus-client.py HOST check             protocol checks, PASS/FAIL
 
 Options: -p PORT (default 502), -u UNIT (default 1).
+
+plc-modbus is read-only unless started with -W: START and STOP then answer
+exception 01. `check` presses STOP and START, so it expects a server started
+with -W (as the boot image does), whose -A list includes this machine, and
+a PLC in control with a 10 ms scan.
 """
 import argparse
 import socket
@@ -17,14 +22,14 @@ import time
 
 COIL_START, COIL_STOP = 100, 101
 STATES = {0: "STOPPED", 1: "RUNNING", 2: "FAULT", 0xFFFF: "-"}
-FAULTS = {0: "none", 1: "e-stop", 2: "motor", 3: "jam at infeed", 4: "jam at outfeed",
-          5: "I/O lost", 0xFFFF: "-"}
+FAULTS = {0: "none", 1: "e-stop", 2: "motor M1", 3: "jam at infeed", 4: "jam at outfeed",
+          5: "I/O lost", 6: "motor M2", 0xFFFF: "-"}
 SAFE = {0: "PLC in control", 1: "no controller", 2: "controller closed",
         3: "controller timed out", 0xFFFF: "I/O manager gone"}
-DI_NAMES = ["Start PB", "Stop PB (NC)", "E-stop (NC)", "Motor feedback",
-            "PE infeed", "PE outfeed", "Downstream ready"]
-DQ_NAMES = ["Motor run", "Lamp running", "Lamp fault", "Infeed release"]
-AI_NAMES = ["Belt speed mm/s", "Totes on belt", "Infeed queue", "Delivered"]
+DI_NAMES = ["Start PB", "Stop PB (NC)", "E-stop (NC)", "M1 feedback",
+            "PE infeed", "PE outfeed", "Next area ready", "M2 feedback"]
+DQ_NAMES = ["M1 run", "Lamp running", "Lamp fault", "Infeed release", "M2 run"]
+AI_NAMES = ["C1 speed mm/s", "Totes on belt", "Infeed queue", "Delivered", "C2 speed mm/s"]
 
 
 class ModbusError(Exception):
@@ -116,6 +121,12 @@ def check(c):
         body = c.raw(pdu)
         return body[1] if body[0] & 0x80 else 0
 
+    # Writing OFF to START presses nothing; a read-only server answers 01.
+    writable = exc(struct.pack(">BHH", 5, COIL_START, 0)) == 0
+    t("command coils writable (plc-modbus -W)", writable)
+    if not writable:
+        print("      the server is read-only: start plc-modbus with -W for these checks")
+
     ir = c.read_regs(4, 0, 33)
     t("read all 33 input registers", len(ir) == 33)
     t("FC3 reads the same map", c.read_regs(3, 0, 4)[0] == c.read_regs(4, 0, 1)[0])
@@ -133,20 +144,21 @@ def check(c):
     t("coil value 0x1234 -> 03", exc(struct.pack(">BHH", 5, COIL_START, 0x1234)) == 3)
     t("FC15 byte count mismatch -> 03", exc(struct.pack(">BHHBBB", 15, COIL_START, 2, 2, 1, 0)) == 3)
 
-    c.write_coil(COIL_STOP, True)
-    time.sleep(1.0)
-    t("STOP over Modbus -> PLC not RUNNING", c.read_regs(4, 1, 1)[0] != 1)
-    c.call(struct.pack(">BHHBB", 15, COIL_START, 2, 1, 3))   # START and STOP at once
-    time.sleep(1.0)
-    t("START + STOP in one request -> only STOP", c.read_regs(4, 1, 1)[0] != 1)
-    for _ in range(2):   # from FAULT, the first START only acknowledges
-        c.call(struct.pack(">BHHBB", 15, COIL_START, 1, 1, 1))   # START through FC15
+    if writable:   # a read-only server would answer each of these with 01
+        c.write_coil(COIL_STOP, True)
         time.sleep(1.0)
-        if c.read_regs(4, 1, 1)[0] == 1:
-            break
-    t("START over Modbus (FC15) -> PLC RUNNING", c.read_regs(4, 1, 1)[0] == 1)
-    t("run lamp output on (coil 1)", c.read_bits(1, 1, 1) == [1])
-    t("START released by itself (DI0 = 0)", c.read_bits(2, 0, 1) == [0])
+        t("STOP over Modbus -> PLC not RUNNING", c.read_regs(4, 1, 1)[0] != 1)
+        c.call(struct.pack(">BHHBB", 15, COIL_START, 2, 1, 3))   # START and STOP at once
+        time.sleep(1.0)
+        t("START + STOP in one request -> only STOP", c.read_regs(4, 1, 1)[0] != 1)
+        for _ in range(2):   # from FAULT, the first START only acknowledges
+            c.call(struct.pack(">BHHBB", 15, COIL_START, 1, 1, 1))   # START through FC15
+            time.sleep(1.0)
+            if c.read_regs(4, 1, 1)[0] == 1:
+                break
+        t("START over Modbus (FC15) -> PLC RUNNING", c.read_regs(4, 1, 1)[0] == 1)
+        t("run lamp output on (coil 1)", c.read_bits(1, 1, 1) == [1])
+        t("START released by itself (DI0 = 0)", c.read_bits(2, 0, 1) == [0])
 
     # Two requests in one TCP segment: both answered, in order.
     c.tid = (c.tid + 1) & 0xFFFF
@@ -171,6 +183,26 @@ def check(c):
     slow.close()
     t("incomplete request dropped after ~5 s (%.1f s)" % (time.time() - t0),
       gone and 4.5 < time.time() - t0 < 8)
+
+    # The same, one byte a second: each byte is activity, but the request
+    # must still be whole within 5 s of its first byte.
+    slow = socket.create_connection(c.sock.getpeername(), timeout=1.0)
+    t0 = time.time()
+    gone = False
+    for b in bytes([0, 1, 0, 0, 0, 254]) + bytes(20):   # 254 more bytes announced
+        try:
+            slow.sendall(bytes([b]))
+            if slow.recv(1) == b"":
+                gone = True
+                break
+        except socket.timeout:
+            continue
+        except OSError:
+            gone = True
+            break
+    slow.close()
+    t("request trickled 1 byte/s dropped after ~5 s (%.1f s)" % (time.time() - t0),
+      gone and 4.5 < time.time() - t0 < 9)
     t("the other client still served", c.read_regs(4, 20, 1)[0] == 10000)
 
     failed = results.count(False)
@@ -206,6 +238,8 @@ def main():
                 print("%5d  %d" % (addr + i, v))
     except ModbusError as e:
         print("error: %s" % e)
+        if e.code == 1 and a.cmd in ("start", "stop"):
+            print("plc-modbus is read-only: start it with -W to take START and STOP")
         return 1
     finally:
         c.close()

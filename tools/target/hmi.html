@@ -14,7 +14,8 @@
       diamond, each with its number. Blinking = not yet acknowledged.
     - Process values are dark blue, labels black.
     - Fault injection and the e-stop button are simulation tools, kept apart
-      from the operator's commands.
+      from the operator's commands, and shown only when plc-hmi runs in test
+      mode (-T); without it the server refuses them anyway.
 -->
 <style>
   :root {
@@ -121,6 +122,7 @@
 
   /* simulation */
   .sim { border: 1px dashed var(--line2); background: transparent; }
+  .sim[hidden] { display: none; }
   .sim > h2 { border-bottom: 1px dashed var(--line2); }
   .sim-body { padding: 8px 10px 10px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
   .sim-body button.on { background: var(--equip); color: #fff; border-color: var(--equip); }
@@ -151,7 +153,7 @@
 </head>
 <body>
 <div class="titlebar">
-  <div class="unit"><b>C1 Conveyor</b><span>infeed to downstream C2</span></div>
+  <div class="unit"><b>C1 Conveyor</b><span>infeed, belt C1, takeaway C2</span></div>
   <nav>
     <a class="here" href="hmi.html">Operation</a>
     <a href="plant3d.html">3D plant view</a>
@@ -236,17 +238,23 @@
           <text class="lbl" x="334" y="13">m/s</text>
         </g>
 
-        <!-- downstream C2 -->
-        <text class="lbl" x="880" y="40">C2 downstream</text>
-        <rect id="ds" class="eq" x="880" y="150" width="96" height="14"/>
-        <text class="v" id="v-ds" x="928" y="136" text-anchor="middle">&ndash;</text>
-        <text class="tag" x="928" y="120" text-anchor="middle">DI6</text>
+        <!-- takeaway C2, motor M2; the area after it (DI6) -->
+        <text class="lbl" x="880" y="40">C2 takeaway</text>
+        <rect id="c2" class="eq" x="880" y="150" width="96" height="14" rx="7"/>
+        <text class="lbl" x="880" y="100">next area</text>
+        <text class="v" id="v-ds" x="976" y="100" text-anchor="end">&ndash;</text>
+        <line class="thin" x1="900" y1="168" x2="900" y2="187"/>
+        <circle id="motor2" class="eq" cx="900" cy="200" r="13"/>
+        <text id="motor2-m" x="900" y="205" text-anchor="middle" font-size="13" font-weight="600">M</text>
+        <text class="tag" x="918" y="197">M2</text>
+        <text class="lbl" x="918" y="211" id="motor2-txt">stopped</text>
+        <g id="motor2-ind" transform="translate(940,185)"></g>
 
         <!-- delivered -->
-        <text class="lbl" x="880" y="196">delivered</text>
-        <text class="v" id="v-delivered" x="976" y="196" text-anchor="end">&ndash;</text>
-        <text class="lbl" x="880" y="214">per minute</text>
-        <text class="v" id="v-rate" x="976" y="214" text-anchor="end">&ndash;</text>
+        <text class="lbl" x="880" y="64">delivered</text>
+        <text class="v" id="v-delivered" x="976" y="64" text-anchor="end">&ndash;</text>
+        <text class="lbl" x="880" y="82">per minute</text>
+        <text class="v" id="v-rate" x="976" y="82" text-anchor="end">&ndash;</text>
       </svg>
     </section>
 
@@ -290,12 +298,13 @@
       </div>
     </section>
 
-    <section class="panel sim">
+    <section class="panel sim" id="sim-panel" hidden>
       <h2>Simulation and test <small>not an operator function</small></h2>
       <div class="sim-body">
         <button id="t-estop" data-cmd="estop">Trip e-stop</button>
         <button id="t-jam" data-cmd="jam">Jam a tote</button>
-        <button id="t-motor" data-cmd="motor">Break motor</button>
+        <button id="t-motor" data-cmd="motor">Break M1</button>
+        <button id="t-motor2" data-cmd="motor2">Break M2</button>
         <p>These act on the simulated field: an e-stop is hard-wired on a real line, not an HMI button.</p>
       </div>
     </section>
@@ -313,9 +322,9 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const SVGNS = "http://www.w3.org/2000/svg";
-const DI = ["Start pushbutton", "Stop pushbutton (NC)", "E-stop chain (NC)", "Motor running feedback",
-            "Photo-eye PE1 infeed", "Photo-eye PE2 outfeed", "Downstream C2 ready"];
-const DQ = ["Motor M1 run", "Lamp running", "Lamp fault", "Infeed release Y3"];
+const DI = ["Start pushbutton", "Stop pushbutton (NC)", "E-stop chain (NC)", "Motor M1 running",
+            "Photo-eye PE1 infeed", "Photo-eye PE2 outfeed", "Next area after C2 ready", "Motor M2 running"];
+const DQ = ["Motor M1 run (C1)", "Lamp running", "Lamp fault", "Infeed release Y3", "Motor M2 run (C2)"];
 const BELT_X0 = 185, BELT_W = 662, TOTE_Y = 108, TOTE_H = 40;
 const PRI_NAME = { 1: "priority 1", 2: "priority 2", 3: "priority 3" };
 
@@ -353,6 +362,7 @@ const FAULTS = {
   "jam at infeed":     { pri: 2, tag: "C1-PE1",   text: "Jam at infeed: PE1 blocked too long" },
   "jam at outfeed":    { pri: 2, tag: "C1-PE2",   text: "Jam at outfeed: PE2 blocked too long" },
   "field I/O lost":    { pri: 1, tag: "C1-IO",    text: "Field I/O lost: inputs ignored, line stopped" },
+  "no C2 motor feedback": { pri: 2, tag: "C2-M2", text: "Motor M2 (takeaway C2) run command without running feedback" },
 };
 const alarms = new Map();     // tag -> { pri, tag, text, active, acked, t }
 
@@ -522,8 +532,14 @@ function drawProcess(s) {
   setOn("gate-sym", release);
   $("v-gate").textContent = ok ? (release ? "open" : "closed") : "–";
 
+  const cmd2 = ok && bit(io.dq, 4), fb2 = ok && bit(io.di, 7);
+  setOn("c2", sim.ok && Number.isFinite(sim.speed2) ? sim.speed2 > 0.01 : fb2);
+  setOn("motor2", fb2);
+  $("motor2-m").setAttribute("fill", fb2 ? "#fff" : "var(--text)");
+  $("motor2-txt").textContent = fb2 ? "running" : cmd2 ? "no feedback" : "stopped";
+  placeIndicator($("motor2-ind"), alarmFor("C2-M2"));
+
   const ready = ok && bit(io.di, 6);
-  setOn("ds", ready);
   $("v-ds").textContent = ok ? (ready ? "ready" : "busy") : "–";
 
   $("v-delivered").textContent = sim.ok ? sim.delivered.toLocaleString() : "–";
@@ -545,7 +561,10 @@ function drawFaceplate(s) {
       const f = FAULTS[s.plc.fault];
       why = (f ? f.text : s.plc.fault) + ". Start acknowledges, the next start runs.";
       alarm = alarmFor(f ? f.tag : "C1-FAULT");
-    } else if (st === "RUNNING") sub = bit(io.di, 6) ? "" : "paused for C2";
+    } else if (st === "RUNNING") {
+      const hasM2 = s.sim.ok && s.sim.motor2 !== undefined;   // an older PLC has no DI7
+      sub = hasM2 && !bit(io.di, 7) ? "C2 starting" : bit(io.di, 6) ? "" : "paused: next area busy";
+    }
   }
   $("fp-state").textContent = st;
   $("fp-sub").textContent = sub;
@@ -580,6 +599,7 @@ function drawIo(io) {
 
 // --- simulation buttons follow the simulated plant ---
 function drawSim(s) {
+  $("sim-panel").hidden = s.test_mode === false;   // plc-hmi without -T; an older plc-hmi sends no flag
   const io = s.io;
   const estop = io.ok && bit(io.force_mask, 2) && !bit(io.force_val, 2);
   const b = $("t-estop");
@@ -589,8 +609,11 @@ function drawSim(s) {
   const jam = s.sim.ok && s.sim.jammed, broken = s.sim.ok && s.sim.motor_broken;
   $("t-jam").textContent = jam ? "Clear the jam" : "Jam a tote";
   $("t-jam").classList.toggle("on", jam);
-  $("t-motor").textContent = broken ? "Repair motor" : "Break motor";
+  $("t-motor").textContent = broken ? "Repair M1" : "Break M1";
   $("t-motor").classList.toggle("on", broken);
+  const broken2 = s.sim.ok && s.sim.motor2_broken === true;
+  $("t-motor2").textContent = broken2 ? "Repair M2" : "Break M2";
+  $("t-motor2").classList.toggle("on", broken2);
 }
 
 function drawScanStats(s) {
@@ -625,10 +648,18 @@ function render(s) {
   drawScanStats(s);
 }
 
+// The server sends null for a number it cannot give (NaN, infinity): a
+// plant picture with one is shown as missing, the rest of the page goes on.
+function saneSim(sim) {
+  const nums = [sim.t, sim.belt, sim.tote, sim.pe_in, sim.pe_out, sim.speed].concat(sim.totes || []);
+  return sim.ok && nums.every(Number.isFinite) ? sim : { ok: false };
+}
+
 async function pollState() {
   try {
     const r = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(2000) });
     state = await r.json();
+    state.sim = saneSim(state.sim);
     render(state);
     $("sys-link").textContent = "HMI link OK";
     $("sys-link").className = "";

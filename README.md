@@ -55,18 +55,23 @@ The three results in one place:
   and the reply carries fresh inputs, like a cyclic fieldbus exchange. Then
   it runs the PLC program (`src/common/conveyor_prog.c`):
   - start (rising edge) runs the line, stop or e-stop stops it;
-  - the belt pauses while a tote waits at the outfeed eye for a busy
-    downstream conveyor, and totes are released from the infeed only while
+  - two motors: M1 drives the belt C1, M2 the takeaway conveyor C2. M2
+    starts first and C1 runs only while M2 reports running, so if C2 stops,
+    C1 stops at once and no tote is pushed onto a belt that does not move;
+  - the belt pauses while a tote waits at the outfeed eye and the area
+    after C2 is busy, and totes are released from the infeed only while
     the belt moves and the infeed eye is clear;
-  - faults latch and stop the line: e-stop, no motor feedback within 1 s, a
-    jam (an eye blocked for 8 s of belt running), and field I/O lost. A start
-    press acknowledges, the next one starts;
+  - faults latch and stop the line: e-stop, no feedback from M1 or M2
+    within 1 s, a jam (an eye blocked for 8 s of belt running), and field
+    I/O lost. A start press acknowledges, the next one starts;
   - the line never starts on its own: not at power-up, not after the PLC
     process is restarted, not when the I/O comes back with start held;
   - until plc-iomgr reports the field side alive, the inputs are ignored.
 - **plc-iomgr** is a QNX resource manager. It owns the process image and
   keeps the outputs at 0 (the safe state) until a controller claims the I/O.
-  Only one controller may hold the claim.
+  Only one controller may hold the claim. Neither it nor the scan loop waits
+  on its log: lines go to a ring that a low-priority thread writes out
+  (src/common/rtlog.c); if the ring fills, lines are dropped and counted.
 - **Safe state**: if the controller's process exits or is killed, the kernel
   closes its connection and plc-iomgr drops the outputs to 0 at once. If the
   controller hangs, a watchdog timer pulse (at a priority above the scan
@@ -88,6 +93,9 @@ The three results in one place:
     plc-sim then drives its outputs to 0, and everything restarts in order.
     Until then (about 220 ms) the field outputs hold their last values: real
     I/O would also need its own watchdog, as fieldbus I/O modules have;
+  - any end is a death, exit status 0 included (a stray SIGTERM must not
+    leave the line without its controller); only plc-super's own shutdown
+    leaves a process down;
   - more than 5 deaths within 60 s is a crash loop: it leaves the process
     down, so the outputs stay safe until a person looks;
   - the commands after the first start once plc-iomgr answers, so after it
@@ -97,22 +105,33 @@ The three results in one place:
   - a restarted PLC comes back with the line stopped: about 220 ms after a
     crash it has the I/O again, and the line runs at the next start press.
 - **plc-sim** is the conveyor: totes wait at the infeed, enter a 3 m belt
-  when the PLC releases them, pass two photo-eyes and leave at the end when
-  the downstream conveyor is ready; when it is busy they stop at the end
-  stop and accumulate. It exchanges sensor values for outputs with
-  plc-iomgr every 10 ms, and drives everything to 0 itself if plc-iomgr is
-  gone. The I/O map is in `src/common/conveyor_io.h`.
+  when the PLC releases them, pass two photo-eyes and cross to the takeaway
+  conveyor C2 when C2 runs and the area after it is ready; otherwise they
+  stop at the end stop and accumulate. It exchanges sensor values for
+  outputs with plc-iomgr every 10 ms, and drives everything to 0 itself if
+  plc-iomgr is gone. The I/O map is in `src/common/conveyor_io.h`:
+
+  | | Inputs | | Outputs |
+  |---|---|---|---|
+  | DI0 | start pushbutton | DQ0 | M1 run (C1) |
+  | DI1 | stop pushbutton (NC) | DQ1 | green lamp |
+  | DI2 | e-stop chain (NC) | DQ2 | red lamp |
+  | DI3 | M1 running | DQ3 | infeed release Y3 |
+  | DI4, DI5 | photo-eyes PE1, PE2 | DQ4 | M2 run (C2) |
+  | DI6 | area after C2 ready | | |
+  | DI7 | M2 running | | |
 
   ```
-  queue=0 >|###......####.....############|> busy   speed=500mm/s motor=on release=on on_belt=5 delivered=0 PE=01
+  queue=0 >|###......####.....############|> busy   speed=500mm/s motor=on c2=600mm/s m2=on release=on on_belt=5 delivered=0 PE=01
   ```
 
   Faults can be injected for testing: `slay -s USR1 plc-sim` toggles a
-  tote stuck at the outfeed eye, `slay -s USR2 plc-sim` a broken motor.
+  tote stuck at the outfeed eye, `slay -s USR2 plc-sim` a broken M1,
+  `slay -s 41 plc-sim` (SIGRTMIN) a broken M2.
 - **plc-hmi** is the web HMI (port 8080): the belt with its totes, eyes,
-  gate and motor, the alarm list, the PLC state and its start conditions,
+  gate and both motors, the alarm list, the PLC state and its start conditions,
   every input and output (forced ones marked), START / STOP, a separate
-  simulation panel (e-stop, jam, broken motor), a live graph of every scan
+  simulation panel (e-stop, jam, broken M1 or M2), a live graph of every scan
   interval of the last 20 s, and a 3D view of the plant (see
   [Operator screens](#operator-screens)):
   - I/O and PLC state come from plc-iomgr (`devctl PLC_DCMD_SNAPSHOT`); the
@@ -124,34 +143,42 @@ The three results in one place:
     any of it: its inputs come only through `/dev/plc/io`;
   - the pushbuttons force the field inputs in plc-iomgr. START and STOP are
     timed forces (`force di 0 on for 500`): plc-iomgr ends them itself, so a
-    button cannot stay pressed if the HMI dies. E-STOP is latched until
-    released. A real e-stop is hard-wired, not an HMI button; this one is
-    for the demo;
+    button cannot stay pressed if the HMI dies. A press never replaces or
+    ends a maintenance force (EBUSY); it may only extend one it agrees with.
+    E-STOP is latched until released. A real e-stop is hard-wired, not an HMI
+    button; this one is for the demo;
   - a command must be a POST with the header `X-HMI: 1`. A page on another
     site can make a browser send a plain POST, but not one with a custom
     header. The `Host` header must be an IP address or `localhost`, so a
     site cannot reach the HMI through a name it controls (DNS rebinding);
-  - one request at a time, at a normal priority, and at most 1 s each: the
-    PLC never waits for the HMI. There is no login, so keep it on a trusted
-    network;
+  - a thread per connection, at most 16 at once (4 per client address once
+    8 are open), at a normal priority. The request headers must arrive
+    within 0.5 s and an answer goes out within 1 s (5 s for a file), so a
+    slow or idle client holds only its own connection; the PLC never waits
+    for the HMI. There is no login: `-A` lists the client networks it
+    accepts, and the simulated e-stop and the faults work only in test mode
+    (`-T`; otherwise 403). Pages are sent with `X-Frame-Options: DENY`, a
+    `frame-ancestors 'none'` content security policy and `nosniff`;
   - it serves only the files in a fixed table (the two pages, the 3D view's
     script and model); no path from a request ever reaches the file system.
 - **plc-modbus** is a Modbus TCP server (port 502) for an outside SCADA or
   historian. It reads the same snapshot as the HMI, and START and STOP press
-  the same timed forces. One thread serves up to 8 clients with `select()`;
-  a client idle for 60 s is dropped. There is no e-stop and no fault
-  injection over Modbus: an e-stop is hard-wired. Modbus has no login, so
-  keep it on a trusted network.
+  the same timed forces, but only when started with `-W`: otherwise it is
+  read-only and a write answers exception 01. One thread serves up to 8
+  clients with `select()`; a client idle for 60 s, or whose request is not
+  whole 5 s after its first byte, is dropped, and when all 8 are taken a new
+  client replaces the one idle longest. There is no e-stop and no fault
+  injection over Modbus: an e-stop is hard-wired. Modbus has no login, so `-A` limits who may connect.
 
   | Table | Address | What |
   |---|---|---|
   | Discrete inputs (FC2) | 0..31 | digital inputs as the PLC sees them (forces applied) |
   | Coils (FC1) | 0..31 | digital outputs as the field sees them; read-only |
-  | Coils (FC5, FC15) | 100, 101 | write ON to press START, STOP (read back 0); both in one request: only STOP |
+  | Coils (FC5, FC15) | 100, 101 | write ON to press START, STOP (read back 0); both in one request: only STOP; only with `-W` |
   | Input registers (FC4) | 0 | status bits: 1 I/O manager answers, 2 PLC in control, 4 field OK, 8 scan timing valid |
-  | | 1, 2 | PLC state (0 STOPPED, 1 RUNNING, 2 FAULT) and fault code; 65535 when the PLC is not in control |
+  | | 1, 2 | PLC state (0 STOPPED, 1 RUNNING, 2 FAULT) and fault code (1 e-stop, 2 M1, 3 jam at infeed, 4 jam at outfeed, 5 I/O lost, 6 M2); 65535 when the PLC is not in control |
   | | 3 | safe-state reason, 0 = PLC in control |
-  | | 4..11 | analog inputs 0..7 (belt speed mm/s, totes on belt, infeed queue, delivered) |
+  | | 4..11 | analog inputs 0..7 (C1 speed mm/s, totes on belt, infeed queue, delivered, C2 speed mm/s) |
   | | 12..19 | analog outputs 0..7 |
   | | 20 | scan period, µs |
   | | 21..24 | last second: min, max, mean, std dev of the scan interval minus the period, µs, signed |
@@ -175,6 +202,8 @@ The three results in one place:
   DQ         00000000 00000000 00000000 00100001
   ...
   # echo "force di 0 on" > /dev/plc/io     # also: release di 0, release all
+  # echo "force di 2 on" > /dev/plc/io     # refused (EPERM): DI1 and DI2, the normally
+                                           # closed STOP and e-stop, can only be forced off
   # echo "force di 0 on for 500" > /dev/plc/io   # ends by itself (1..60000 ms)
   ```
 
@@ -189,22 +218,26 @@ and ISA-18.2 (alarm management):
 - colour means an alarm and nothing else. Each alarm has a shape and a
   number as well as a colour, so it reads without colour vision: P1 red
   square (e-stop, field I/O lost, PLC not in control, scan stopped), P2
-  yellow triangle (jam, no motor feedback, field I/O fault), P3 orange
+  yellow triangle (jam, no feedback from M1 or M2, field I/O fault), P3 orange
   diamond (late scans). A marker blinks until the alarm is acknowledged;
 - the alarm list keeps an alarm that has cleared but was never acknowledged
   ("returned, unack"). Acknowledging is per browser, a display function; it
   does not reset anything in the PLC;
 - the faceplate shows why the line is stopped and the start conditions with
   a tick or a cross, so the operator sees what blocks START;
-- the buttons that simulate faults (e-stop, jam, broken motor) are in their
+- the buttons that simulate faults (e-stop, jam, broken M1 or M2) are in their
   own "Simulation and test" panel, apart from START and STOP.
 
 The 3D plant view (`/plant3d.html`) is the same plant data drawn on a model
-of the conveyor: the belt and pulleys turn at the measured speed, the totes
+of the conveyor: both belts and their pulleys turn at the measured speeds
+(C1 driven by M1, the takeaway C2 by M2), the totes
 sit where plc-sim says they are, the gate lifts when the PLC releases a tote,
 the eyes' beams stop at a tote, the stack lamps follow the PLC outputs, and
 alarms show as the same markers on the equipment. It only displays; every
-command stays on the operation page. Drag to turn, scroll to zoom.
+command stays on the operation page. Drag to turn, scroll to zoom on the
+pointer, and move the view with right-drag, the arrow keys or the ◀ ▲ ▼ ▶
+buttons. Waiting totes queue behind the gate, and delivered totes fade out
+at the end of C2.
 
 ![The 3D plant view](docs/plant3d.jpg)
 
@@ -298,7 +331,10 @@ priority (default 50), `-n` number of scans (default 0, run until Ctrl-C),
 `-r` report interval in seconds (default 1), `-i` I/O device (default
 `/dev/plc/io`, or `none` to run without I/O), `-l` logic: `conveyor`
 (default) or `mirror` (each output follows the input with the same number,
-for testing the I/O path).
+for testing the I/O path). With I/O it refuses to start unless 5 periods fit
+in plc-iomgr's watchdog timeout and its priority is below the watchdog's
+(it asks plc-iomgr, `devctl PLC_DCMD_WATCHDOG`); it also exits if it cannot
+get its SCHED_FIFO priority.
 
 The inputs the program sees are at most one watchdog timeout old (100 ms by
 default): `field: OK` means the field side exchanged within that time.
@@ -309,12 +345,17 @@ I/O manager, the others start once it answers.
 
 `plc-hmi` options: `-p` port (default 8080), `-a` address to listen on
 (default 0.0.0.0), `-d` directory of `hmi.html` (default `/tmp/plc`; the
-page is read on every request, so it can be edited live). Commands from a
+page is read on every request, so it can be edited live), `-T` test mode
+(the simulated e-stop and the plant faults; the boot image uses it),
+`-A addr/prefix` a client network allowed to connect (repeatable, up to 8;
+none = anyone). Commands from a
 script need the header: `curl -X POST -H 'X-HMI: 1' http://<target>:8080/api/cmd/start`
-(`start`, `stop`, `estop`, `estop_reset`, `jam`, `motor`).
+(`start`, `stop`; with `-T` also `estop`, `estop_reset`, `jam`, `motor`, `motor2`).
 
 `plc-modbus` options: `-p` port (default 502), `-a` address to listen on
-(default 0.0.0.0), `-c` most clients at once (default 8). Any Modbus TCP
+(default 0.0.0.0), `-c` most clients at once (default 8), `-W` take
+START/STOP (default read-only), `-A addr/prefix` a client network allowed
+to connect (repeatable), `-U uid:gid` drop root after binding. Any Modbus TCP
 master works (tested with pymodbus 3.16); `tools/modbus-client.py` needs only
 Python 3:
 
@@ -322,20 +363,24 @@ Python 3:
 python3 tools/modbus-client.py <qnx-ip> status      # the whole map, readable
 python3 tools/modbus-client.py <qnx-ip> start       # also: stop
 python3 tools/modbus-client.py <qnx-ip> read-ir 20 9
-python3 tools/modbus-client.py <qnx-ip> check       # 20 protocol checks, PASS/FAIL
+python3 tools/modbus-client.py <qnx-ip> check       # 25 protocol checks, PASS/FAIL (expects plc-modbus -W)
 ```
 
 `plc-iomgr` options: `-t` watchdog timeout in ms (default 100), `-P` priority
-of the watchdog pulse (default 60).
+of the watchdog pulse (default 60). Keep -t at least 5 scan periods and -P
+above the scan's priority, or plc-scan will not start.
 
 `plc-sim` options: `-p` step in µs (default 10000), `-P` priority (default
 40), `-r` print the belt every N ms (default 1000), `-a` a tote arrives every
-N s (default 2), `-R`/`-B` downstream ready/busy cycle in s (default 8/3,
+N s (default 2), `-R`/`-B` ready/busy cycle of the area after C2 in s (default 8/3,
 `-B 0` = always ready).
 
 From a workstation that reaches the build VM over SSH,
 `tools/vm-build.sh sh 'sh demo-io.sh'` copies the tree to the VM, runs the
 tests, builds, deploys to `/tmp/plc` on the target and runs the command.
+The scripts find the target by the MAC address of the image in `~/qnxvm` on
+the build VM (`tools/target-lease.sh`); `QNX_TARGET=<ip>` picks another
+address.
 
 ## Boot image
 
@@ -383,10 +428,16 @@ says what each type may do. In the boot image:
 
 - plc-iomgr checks every request against a class of its own, `plc_io`
   (`image/secpol-plc.txt`): only plc_scan_t may claim the outputs, only
-  plc_sim_t may write the field inputs, the HMI may force inputs, and the
-  Modbus server may only read and press START or STOP (a timed press of at
-  most 1 s). Even root may only read. Every refusal is logged:
+  plc_sim_t may write the field inputs, the HMI may press START and STOP and
+  its simulated e-stop (`estop`: exactly `force di 2 off` and `release di 2`),
+  and the Modbus server may only read and press START or STOP (a timed press
+  of at most 1 s). Forcing any input (`force`) is left to a maintenance tool;
+  no PLC process has it. Even root may only read. Every refusal is logged:
   `plc-iomgr: DENIED force to pid 1843224 (refusal 3)`.
+- Both network servers accept only the lab network (`-A 192.168.122.0/24`
+  in `image/post_start.custom`). The image is a demo, so plc-hmi runs in
+  test mode (`-T`) and plc-modbus takes START/STOP (`-W`); a real line would
+  leave out `-T`, and `-W` unless its SCADA must operate the line.
 - The rest of the policy, for procnto, io-sock, sshd and the shell, is in
   `image/secpol-system.txt`. `secpolgenerate` wrote it while an image built
   with `QNX_SECPOL=open` ran through normal use (`tools/secpol-exercise.sh`:
@@ -492,5 +543,6 @@ counts timer expiries that never became a scan (`timer_getoverrun()`);
 MIT, see [LICENSE](LICENSE).
 
 `tools/target/hmi/plant3d.js` includes [three.js](https://threejs.org/)
-(MIT, © 2010-2026 three.js authors); its licence notice is kept at the end
-of the bundled file.
+(MIT, © 2010-2026 three.js authors). The bundle keeps only its copyright
+line; the full licence text is in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES),
+which the boot image ships as `/system/share/plc/hmi/THIRD_PARTY_NOTICES`.

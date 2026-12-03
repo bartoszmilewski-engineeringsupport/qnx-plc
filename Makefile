@@ -14,25 +14,29 @@ HBUILD := build/host
 HEADERS := $(wildcard src/common/*.h)
 PROGS   := plc-scan plc-iomgr plc-sim plc-super plc-hmi plc-modbus plc-attack plc-load
 TESTS   := test_jitter test_io_image test_conveyor_sim test_conveyor_prog test_supervise test_plc_shm test_hmi_api test_modbus \
-           test_plc_access
+           test_plc_access test_rtlog test_net_guard
 
 all: $(addprefix $(QBUILD)/,$(PROGS))
 
-$(QBUILD)/plc-scan: src/scan/main.c src/common/jitter.c src/common/conveyor_prog.c src/common/plc_shm.c $(HEADERS) | $(QBUILD)
-	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/scan/main.c src/common/jitter.c src/common/conveyor_prog.c src/common/plc_shm.c -lm
+SCAN_SRC := src/scan/main.c src/common/jitter.c src/common/conveyor_prog.c src/common/plc_shm.c src/common/io_image.c \
+            src/common/rtlog.c
+$(QBUILD)/plc-scan: $(SCAN_SRC) $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ $(SCAN_SRC) -lm
 
-$(QBUILD)/plc-iomgr: src/iomgr/main.c src/common/io_image.c src/common/plc_access.c $(HEADERS) | $(QBUILD)
-	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/iomgr/main.c src/common/io_image.c src/common/plc_access.c -lsecpol
+IOMGR_SRC := src/iomgr/main.c src/common/io_image.c src/common/plc_access.c src/common/rtlog.c
+$(QBUILD)/plc-iomgr: $(IOMGR_SRC) $(HEADERS) | $(QBUILD)
+	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ $(IOMGR_SRC) -lsecpol
 
 $(QBUILD)/plc-sim: src/sim/main.c src/common/conveyor_sim.c src/common/plc_shm.c $(HEADERS) | $(QBUILD)
 	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ src/sim/main.c src/common/conveyor_sim.c src/common/plc_shm.c -lm
 
-HMI_SRC := src/hmi/main.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c src/common/plc_shm.c
+HMI_SRC := src/hmi/main.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c src/common/plc_shm.c \
+           src/common/net_guard.c
 $(QBUILD)/plc-hmi: $(HMI_SRC) $(HEADERS) | $(QBUILD)
 	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ $(HMI_SRC) -lsocket
 
 MODBUS_SRC := src/modbus/main.c src/common/modbus.c src/common/hmi_api.c src/common/io_image.c src/common/plc_access.c \
-              src/common/conveyor_prog.c src/common/plc_shm.c
+              src/common/conveyor_prog.c src/common/plc_shm.c src/common/net_guard.c
 $(QBUILD)/plc-modbus: $(MODBUS_SRC) $(HEADERS) | $(QBUILD)
 	$(QCC) -V$(QARCH) $(CFLAGS) -o $@ $(MODBUS_SRC) -lsocket
 
@@ -74,6 +78,12 @@ $(HBUILD)/test_modbus: tests/test_modbus.c src/common/modbus.c $(HEADERS) tests/
 
 $(HBUILD)/test_plc_access: tests/test_plc_access.c src/common/plc_access.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c $(HEADERS) tests/check.h | $(HBUILD)
 	$(HOSTCC) $(CFLAGS) -o $@ tests/test_plc_access.c src/common/plc_access.c src/common/hmi_api.c src/common/io_image.c src/common/conveyor_prog.c
+
+$(HBUILD)/test_rtlog: tests/test_rtlog.c src/common/rtlog.c $(HEADERS) tests/check.h | $(HBUILD)
+	$(HOSTCC) $(CFLAGS) -pthread -o $@ tests/test_rtlog.c src/common/rtlog.c
+
+$(HBUILD)/test_net_guard: tests/test_net_guard.c src/common/net_guard.c $(HEADERS) tests/check.h | $(HBUILD)
+	$(HOSTCC) $(CFLAGS) -o $@ tests/test_net_guard.c src/common/net_guard.c
 
 $(QBUILD) $(HBUILD):
 	mkdir -p $@

@@ -6,12 +6,18 @@
 # With a security policy (mkqnximage --secpol), plc-super runs as plc_super_t
 # and starts each program as its own type and user (-S); plc-iomgr and
 # plc-modbus start as root to attach /dev/plc/io and bind port 502, then drop
-# to their users (-U).
+# to their users (-U). Without a policy plc-iomgr serves only root, so there
+# every program stays root.
+# Neither server has a login, so both take clients only from this lab
+# network (-A; QEMU's libvirt NAT, the host is 192.168.122.1). This image is
+# a demo: plc-hmi runs in test mode (-T: the simulated e-stop and the plant
+# faults work) and plc-modbus takes START/STOP (-W). A real line would leave
+# out -T, and -W unless the SCADA must operate the line.
 # Logs: /data/plc/*.log; see them with: tail /data/plc/plc-scan.log
 mkdir -p /data/plc
 echo "QNX-PLC: starting the soft PLC (HMI on port 8080, Modbus TCP on port 502)"
 #if ! defined(OPT_SECPOL_no)
-PATH=/system/bin:$PATH on -T plc_super_t plc-super -S -o /data/plc 'plc-iomgr -U 600:600' 'plc-sim -r 60000' 'plc-scan -r 60' 'plc-hmi -d /system/share/plc' 'plc-modbus -U 604:604' </dev/null >/data/plc/super.log 2>&1 &
+PATH=/system/bin:$PATH on -T plc_super_t plc-super -S -o /data/plc 'plc-iomgr -U 600:600' 'plc-sim -r 60000' 'plc-scan -r 60' 'plc-hmi -d /system/share/plc -T -A 192.168.122.0/24' 'plc-modbus -U 604:604 -W -A 192.168.122.0/24' </dev/null >/data/plc/super.log 2>&1 &
 #else
-PATH=/system/bin:$PATH plc-super -o /data/plc plc-iomgr 'plc-sim -r 60000' 'plc-scan -r 60' 'plc-hmi -d /system/share/plc' plc-modbus </dev/null >/data/plc/super.log 2>&1 &
+PATH=/system/bin:$PATH plc-super -o /data/plc plc-iomgr 'plc-sim -r 60000' 'plc-scan -r 60' 'plc-hmi -d /system/share/plc -T -A 192.168.122.0/24' 'plc-modbus -W -A 192.168.122.0/24' </dev/null >/data/plc/super.log 2>&1 &
 #endif

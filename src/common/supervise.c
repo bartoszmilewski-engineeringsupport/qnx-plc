@@ -46,9 +46,9 @@ static void forget_old_deaths(sv_child_t *c, uint64_t now_ms)
     c->ndeaths = keep;
 }
 
-sv_state_t sv_exited(sv_child_t *c, uint64_t now_ms, int clean)
+sv_state_t sv_exited(sv_child_t *c, uint64_t now_ms, int stopping)
 {
-    if (clean) {
+    if (stopping) {
         c->state = SV_DONE;
         return c->state;
     }

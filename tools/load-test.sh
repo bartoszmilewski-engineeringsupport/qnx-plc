@@ -12,32 +12,43 @@
 #   - the jitter of the measuring scans (FIFO 50 vs priority 10) per phase
 #   - the real controller's own scan intervals over the whole test
 #   - tools/trace-report.py on the kernel trace
-# Everything is also saved to docs/load-test.txt.
+# Everything is also saved to docs/load-test.txt, once the run has succeeded.
 #
 # The target is a QEMU guest inside a VM (nested virtualization), and the
 # floods run on that VM too: some of the worst cases are time the host took
 # from the guest, not QNX scheduling. The kernel trace shows which is which.
 #
 # QNX_BUILD_VM  ssh host of the build VM (default qnx-build)
+# QNX_TARGET    IP of the QNX target (default: the image's DHCP lease,
+#               tools/target-lease.sh)
 set -euo pipefail
 
 VM=${QNX_BUILD_VM:-qnx-build}
 SECS=${1:-10}
+if ! [[ $SECS =~ ^[1-9][0-9]*$ ]]; then
+    echo "usage: tools/load-test.sh [seconds per phase, a whole number from 1]" >&2
+    exit 1
+fi
 cd "$(dirname "$0")/.."
 scp -q tools/trace-report.py tools/flood.py tools/target/load.sh "$VM":/tmp/
 
-ssh -o BatchMode=yes "$VM" bash -s -- "$SECS" <<'EOF' | tee docs/load-test.txt
+# Write to a temporary file and keep it only if the whole run succeeded, so a
+# failed run does not wipe the last good docs/load-test.txt.
+out=docs/load-test.txt
+tmp=$out.new
+trap 'rm -f "$tmp"' EXIT
+cat tools/target-lease.sh - <<'EOF' | ssh -o BatchMode=yes "$VM" bash -s -- "$SECS" "${QNX_TARGET:-auto}" | tee "$tmp"
 set -euo pipefail
 secs=$1
-ip=$(sudo -n virsh net-dhcp-leases default | awk '/ipv4/ {print $1, $2, $5}' | sort | tail -1 | awk '{print $3}' | cut -d/ -f1)
-t() { ssh -n -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@"$ip" "$@"; }
+ip=$(target_ip "$2")
+t() { ssh -n "${TARGET_SSH_OPTS[@]}" root@"$ip" "$@"; }
 
 echo "QNX-PLC load test, $(date -u '+%Y-%m-%d %H:%M UTC'), target $ip, $secs s per phase"
 python3 /tmp/flood.py "$ip" $((2 * secs + 4)) $((secs + 1)) > /tmp/flood.out &
 flood=$!
 
 src=/system/share/plc/load.sh
-t "[ -e $src ]" || { scp -q /tmp/load.sh root@"$ip":/tmp/load.sh; src=/tmp/load.sh; }
+t "[ -e $src ]" || { scp -q "${TARGET_SSH_OPTS[@]}" /tmp/load.sh root@"$ip":/tmp/load.sh; src=/tmp/load.sh; }
 t "sh $src $secs"
 wait $flood
 cat /tmp/flood.out
@@ -55,3 +66,4 @@ source ~/qnx800/qnxsdp-env.sh >/dev/null
 traceprinter -f /tmp/load.kev > /tmp/load.txt 2>/dev/null
 python3 /tmp/trace-report.py /tmp/load.txt
 EOF
+mv "$tmp" "$out"

@@ -8,11 +8,13 @@
  *                                  (read-only: the PLC owns them)
  *                          100     START: write ON (FC5/FC15) to press it
  *                          101     STOP:  write ON to press it
- *                                  (both read back as 0)
+ *                                  (both read back as 0; only with
+ *                                  plc-modbus -W, else FC5/FC15 answer 01)
  *   input registers (FC4)  0..32   see MB_IR_*; FC3 reads the same, read-only
  *
  * No e-stop and no fault injection over Modbus: an e-stop is hard-wired.
- * Exceptions: 01 unknown function, 02 bad address, 03 bad quantity or
+ * Exceptions: 01 unknown function (and FC5/FC15 on a read-only server),
+ * 02 bad address, 03 bad quantity or
  * value, 04 the I/O manager does not answer (FC1/FC2, even for the command
  * coils: there is no I/O to read). FC3/FC4 always answer; register 0 says
  * what is valid.
@@ -28,6 +30,8 @@
 
 #define MB_PORT     502
 #define MB_ADU_MAX  260        /* 7 bytes MBAP header + 253 bytes PDU */
+#define MB_FRAME_MS 5000       /* a request must be whole this long after its first byte */
+#define MB_IDLE_MS  60000      /* a client silent this long is dropped */
 
 /* Function codes */
 enum {
@@ -100,12 +104,24 @@ typedef struct {
 int mb_adu_len(const uint8_t *buf, size_t len);
 
 /* Answer one complete ADU (len from mb_adu_len) into resp (MB_ADU_MAX bytes).
- * Returns the response length; *cmds gets the MB_CMD_* pressed. */
-size_t mb_answer(const mb_image_t *img, const uint8_t *adu, size_t len, uint8_t *resp,
+ * writes: the command coils may be written (plc-modbus -W); if not, FC5 and
+ * FC15 answer exception 01. Returns the response length; *cmds gets the
+ * MB_CMD_* pressed. */
+size_t mb_answer(const mb_image_t *img, int writes, const uint8_t *adu, size_t len, uint8_t *resp,
                  uint32_t *cmds);
 
 /* An exception response to adu (e.g. MB_EX_DEVICE when a command failed). */
 size_t mb_exception(const uint8_t *adu, uint8_t code, uint8_t *resp);
+
+/* Why a client must be dropped now, or NULL: used bytes of a request begun
+ * at frame_ms are still incomplete after MB_FRAME_MS (however many bytes
+ * trickled in since), or nothing came since last_ms for MB_IDLE_MS. */
+const char *mb_timed_out(size_t used, uint64_t frame_ms, uint64_t last_ms, uint64_t now_ms);
+
+/* All n client slots are taken and a new client connects: the slot to give
+ * up is the one idle longest (smallest last_ms), so idle sockets cannot lock
+ * the SCADA out. -1 if n is 0. */
+int mb_evict(const uint64_t *last_ms, int n);
 
 /* Build the image from plc-iomgr's snapshot and plc-scan's shared memory
  * (only the fields before ring are used); each valid only if its ok is set. */

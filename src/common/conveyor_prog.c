@@ -45,6 +45,7 @@ const char *conv_fault_name(conv_fault_t f)
     case CONV_FAULT_JAM_IN:  return "jam at infeed";
     case CONV_FAULT_JAM_OUT: return "jam at outfeed";
     case CONV_FAULT_IO:      return "field I/O lost";
+    case CONV_FAULT_MOTOR2:  return "no C2 motor feedback";
     }
     return "?";
 }
@@ -52,6 +53,7 @@ const char *conv_fault_name(conv_fault_t f)
 static void clear_timers(conv_prog_t *c)
 {
     c->motor_wait_ms = 0;
+    c->motor2_wait_ms = 0;
     c->pe_in_ms = 0;
     c->pe_out_ms = 0;
 }
@@ -87,6 +89,7 @@ void conv_scan(conv_prog_t *c, const plc_inputs_t *in, plc_outputs_t *out, uint3
     int stop_ok = di(in, DI_STOP_PB_NC);
     int estop_ok = di(in, DI_ESTOP_NC);
     int fb = di(in, DI_MOTOR_FB);
+    int fb2 = di(in, DI_MOTOR2_FB);
     int pe_in = di(in, DI_PE_INFEED);
     int pe_out = di(in, DI_PE_OUTFEED);
     int ds_ready = di(in, DI_DOWNSTREAM_READY);
@@ -134,9 +137,23 @@ void conv_scan(conv_prog_t *c, const plc_inputs_t *in, plc_outputs_t *out, uint3
         break;
     }
 
-    /* Belt: runs while the line runs, except when a tote waits at the
-     * outfeed eye for a busy downstream conveyor. */
-    int motor = c->state == CONV_RUNNING && !(pe_out && !ds_ready);
+    /* C2 (M2) runs while the line runs. */
+    int motor2 = c->state == CONV_RUNNING;
+    if (motor2) {
+        c->motor2_wait_ms = fb2 ? 0 : c->motor2_wait_ms + dt_ms;
+        if (c->motor2_wait_ms > c->p.motor_fb_ms) {
+            trip(c, CONV_FAULT_MOTOR2);
+            motor2 = 0;
+        }
+    } else {
+        c->motor2_wait_ms = 0;
+    }
+
+    /* C1 (M1): runs while the line runs and C2 is running, except when a
+     * tote waits at the outfeed eye for a busy area after C2. Waiting for
+     * M2's feedback is the start sequence (C2 first) and the interlock (C1
+     * stops if C2 stops); M1's own feedback timer does not run meanwhile. */
+    int motor = c->state == CONV_RUNNING && fb2 && !(pe_out && !ds_ready);
 
     /* Supervision, only while the belt is commanded to run. */
     if (motor) {
@@ -161,9 +178,11 @@ void conv_scan(conv_prog_t *c, const plc_inputs_t *in, plc_outputs_t *out, uint3
     }
     if (c->state != CONV_RUNNING) {
         motor = 0;
+        motor2 = 0;
         moving = 0;
     }
     c->motor_cmd = motor;
+    c->motor2_cmd = motor2;
 
     /* Release the next tote while the belt moves and the infeed eye is clear. */
     int release = moving && !pe_in;
@@ -177,6 +196,9 @@ void conv_scan(conv_prog_t *c, const plc_inputs_t *in, plc_outputs_t *out, uint3
     memset(out, 0, sizeof *out);
     if (motor) {
         out->dq |= PLC_BIT(DQ_MOTOR_RUN);
+    }
+    if (motor2) {
+        out->dq |= PLC_BIT(DQ_MOTOR2_RUN);
     }
     if (release) {
         out->dq |= PLC_BIT(DQ_INFEED_RELEASE);

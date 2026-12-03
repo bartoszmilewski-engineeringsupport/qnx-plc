@@ -9,7 +9,12 @@
  * I/O goes through the plc-iomgr resource manager (/dev/plc/io): one devctl
  * message per scan hands over the outputs of the previous scan and brings
  * back fresh inputs, like a cyclic fieldbus exchange. If this process dies or
- * stalls, plc-iomgr drops the outputs to the safe state.
+ * stalls, plc-iomgr drops the outputs to the safe state. It refuses to start
+ * when that watchdog could not catch it: a period over a fifth of the
+ * watchdog timeout, or a priority not below the watchdog's.
+ *
+ * Nothing in the loop waits on the log: lines go through rtlog, written out
+ * by a low-priority thread.
  *
  * Usage: plc-scan [-p period_us] [-P priority] [-n scans] [-r report_s]
  *                 [-i io_path|none] [-l conveyor|mirror]
@@ -33,10 +38,13 @@
 
 #include "jitter.h"
 #include "conveyor_prog.h"
+#include "io_image.h"
 #include "plc_io.h"
 #include "plc_shm.h"
+#include "rtlog.h"
 
 #define PULSE_CODE_SCAN (_PULSE_CODE_MINAVAIL + 1)
+#define LOG_PRIO 10   /* rtlog's writer: far below the scan */
 
 /* User events in a kernel trace (tracelogger), two numbers each:
  *   SCAN_START  scan number, wake-up deviation from the period in ns (signed)
@@ -141,30 +149,52 @@ static void scan_once(const plc_inputs_t *in, plc_outputs_t *out, uint32_t dt_ms
     conv_scan(&g_conv, in, out, dt_ms);
     if (g_conv.state != was_state || g_conv.fault != was_fault) {
         if (g_conv.state == CONV_FAULT) {
-            printf("plc-scan: FAULT: %s\n", conv_fault_name(g_conv.fault));
+            rtlog("plc-scan: FAULT: %s", conv_fault_name(g_conv.fault));
         } else {
-            printf("plc-scan: %s\n", conv_state_name(g_conv.state));
+            rtlog("plc-scan: %s", conv_state_name(g_conv.state));
         }
-        fflush(stdout);
     }
 }
 
-/* Open the I/O device and become its controller; -1 on failure. */
-static int io_open(const char *path)
+/* Open the I/O device and check the scan against its watchdog; -1 on
+ * failure. A scan the watchdog does not outrank could starve it while stuck
+ * in a loop, and one with too long a period would trip it in normal running. */
+static int io_open(const char *path, const struct options *o)
 {
     int fd = open(path, O_RDWR);
     if (fd == -1) {
         fprintf(stderr, "open %s: %s (is plc-iomgr running?)\n", path, strerror(errno));
         return -1;
     }
-    int rc = devctl(fd, PLC_DCMD_CLAIM, NULL, 0, NULL);
+    plc_io_watchdog_t wd;
+    memset(&wd, 0, sizeof wd);
+    int rc = devctl(fd, PLC_DCMD_WATCHDOG, &wd, sizeof wd, NULL);
     if (rc != EOK) {
-        fprintf(stderr, "claim %s: %s\n", path,
-                rc == EBUSY ? "another controller is running" : strerror(rc));
+        fprintf(stderr, "plc-scan: cannot read the watchdog settings of %s: %s\n", path, strerror(rc));
+        close(fd);
+        return -1;
+    }
+    const char *why = io_watchdog_fits(o->period_us, o->priority, wd.timeout_ms, (int)wd.priority);
+    if (why != NULL) {
+        fprintf(stderr, "plc-scan: period %lu us at priority %d does not fit the watchdog of %s "
+                        "(%u ms at priority %u): %s\n",
+                o->period_us, o->priority, path, (unsigned)wd.timeout_ms, (unsigned)wd.priority, why);
         close(fd);
         return -1;
     }
     return fd;
+}
+
+/* Become the controller: from now on the watchdog counts. */
+static int io_claim(int fd, const char *path)
+{
+    int rc = devctl(fd, PLC_DCMD_CLAIM, NULL, 0, NULL);
+    if (rc != EOK) {
+        fprintf(stderr, "claim %s: %s\n", path,
+                rc == EBUSY ? "another controller is running" : strerror(rc));
+        return -1;
+    }
+    return 0;
 }
 
 /* Timing for the HMI, in shared memory: written from the real-time loop
@@ -256,18 +286,26 @@ int main(int argc, char **argv)
     sa.sa_handler = on_hang;
     sigaction(SIGUSR1, &sa, NULL);
 
-    struct sched_param sp = { .sched_priority = opt.priority };
-    int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
-    if (rc != 0) {
-        fprintf(stderr, "warning: SCHED_FIFO %d not set: %s\n", opt.priority, strerror(rc));
-    }
-
     int io_fd = -1;
     if (strcmp(opt.io_path, "none") != 0) {
-        io_fd = io_open(opt.io_path);
+        io_fd = io_open(opt.io_path, &opt);
         if (io_fd == -1) {
             return EXIT_FAILURE;
         }
+    }
+
+    /* Without its real-time priority the scan is not the scan the watchdog
+     * check above approved, and anything at normal priority can delay it. */
+    struct sched_param sp = { .sched_priority = opt.priority };
+    int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    if (rc != 0) {
+        fprintf(stderr, "plc-scan: SCHED_FIFO %d not set: %s\n", opt.priority, strerror(rc));
+        return EXIT_FAILURE;
+    }
+    rc = rtlog_start(STDOUT_FILENO, LOG_PRIO);
+    if (rc != 0) {
+        fprintf(stderr, "plc-scan: log thread: %s\n", strerror(rc));
+        return EXIT_FAILURE;
     }
 
     int chid = ChannelCreate(_NTO_CHF_PRIVATE);
@@ -305,11 +343,6 @@ int main(int argc, char **argv)
            opt.scans ? "fixed scan count" : "Ctrl-C to stop");
     fflush(stdout);
 
-    if (timer_settime(timer, 0, &its, NULL) == -1) {
-        perror("timer_settime");
-        return EXIT_FAILURE;
-    }
-
     unsigned long scan_no = 0;
     uint64_t next_report = now_ns() + (uint64_t)opt.report_s * 1000000000ULL;
     char line[200];
@@ -324,6 +357,16 @@ int main(int argc, char **argv)
      * tests) must not overwrite its timing. */
     plc_scan_shm_t *shm = io_fd != -1 ? shm_open_scan(&opt) : NULL;
     uint64_t prev_t = 0;
+
+    /* Claim last, so the set-up above does not count against the watchdog:
+     * the first exchange comes one period after the claim. */
+    if (io_fd != -1 && io_claim(io_fd, opt.io_path) != 0) {
+        return EXIT_FAILURE;
+    }
+    if (timer_settime(timer, 0, &its, NULL) == -1) {
+        perror("timer_settime");
+        return EXIT_FAILURE;
+    }
 
     while (!g_stop && (opt.scans == 0 || scan_no < opt.scans)) {
         struct _pulse pulse;
@@ -371,8 +414,8 @@ int main(int argc, char **argv)
             int rc_io = devctl(io_fd, PLC_DCMD_CTRL_EXCHANGE, &xchg, sizeof xchg, NULL);
             uint64_t io_ns = now_ns() - io_t0;
             if (rc_io != EOK) {
-                fprintf(stderr, "plc-scan: I/O exchange failed: %s%s\n", strerror(rc_io),
-                        rc_io == EPERM ? " (lost control, outputs are in the safe state)" : "");
+                rtlog("plc-scan: I/O exchange failed: %s%s", strerror(rc_io),
+                      rc_io == EPERM ? " (lost control, outputs are in the safe state)" : "");
                 exit_code = 3;
                 break;
             }
@@ -393,8 +436,7 @@ int main(int argc, char **argv)
         if (scan_no == 1) {
             /* CLOCK_MONOTONIC counts from boot: at power-on this is the time
              * from the kernel starting to the PLC controlling the outputs. */
-            printf("plc-scan: first scan %.3f s after boot\n", (double)t / 1e9);
-            fflush(stdout);
+            rtlog("plc-scan: first scan %.3f s after boot", (double)t / 1e9);
             if (shm != NULL) {
                 plc_shm_write_begin(&shm->seq);
                 shm->first_scan_ms = (uint32_t)(t / 1000000u);
@@ -412,8 +454,7 @@ int main(int argc, char **argv)
                 shm_publish_window(shm, &window, scan_no, io_sum_ns, io_count, io_max_ns);
             }
             io_max_ns = io_sum_ns = io_count = 0;
-            printf("%s\n", line);
-            fflush(stdout);
+            rtlog("%s", line);
             jitter_reset(&window);
             next_report += (uint64_t)opt.report_s * 1000000000ULL;
         }
@@ -425,6 +466,7 @@ int main(int argc, char **argv)
     if (io_fd != -1) {
         close(io_fd);   /* plc-iomgr takes the outputs to the safe state */
     }
+    rtlog_flush();      /* the loop's lines before the totals */
 
     jitter_format(&total, line, sizeof line);
     printf("total: %s\n", line);

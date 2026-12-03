@@ -27,21 +27,24 @@ typedef struct {
     double pe_outfeed;
     double arrival_s;     /* a tote arrives at the infeed queue this often */
     int    queue_max;
-    double ds_ready_s;    /* downstream cycles ready / busy; busy 0 = always ready */
+    double c2_speed;      /* m/s, the takeaway conveyor C2 (motor M2) */
+    double ds_ready_s;    /* the area after C2 cycles ready / busy; busy 0 = always ready */
     double ds_busy_s;
 } sim_params_t;
 
 typedef struct {
     sim_params_t p;
     double   t;                     /* simulated time, s */
-    double   v;                     /* belt speed, m/s */
+    double   v;                     /* C1 belt speed, m/s */
+    double   v2;                    /* C2 belt speed, m/s */
     double   tote[SIM_MAX_TOTES];
     int      n;
     int      queue;                 /* totes waiting at the infeed */
     double   next_arrival;
     uint64_t delivered;
     int      jammed;                /* injected fault: the lead tote sticks at the outfeed eye */
-    int      motor_broken;          /* injected fault: the motor does not turn */
+    int      motor_broken;          /* injected fault: M1 does not turn */
+    int      motor2_broken;         /* injected fault: M2 does not turn */
 } conveyor_sim_t;
 
 void sim_default_params(sim_params_t *p);
@@ -56,8 +59,11 @@ void sim_step(conveyor_sim_t *s, const plc_outputs_t *out, double dt);
 /* Fault injection for testing the PLC program. */
 void sim_set_jam(conveyor_sim_t *s, int on);
 void sim_set_motor_broken(conveyor_sim_t *s, int on);
+void sim_set_motor2_broken(conveyor_sim_t *s, int on);
 
 int  sim_downstream_ready(const conveyor_sim_t *s);
+/* Can a tote cross from C1 to C2 now: C2 moving and the area after it ready. */
+int  sim_transfer_open(const conveyor_sim_t *s);
 int  sim_pe_blocked(const conveyor_sim_t *s, double pos);
 
 /* One status line with an ASCII picture of the belt. */

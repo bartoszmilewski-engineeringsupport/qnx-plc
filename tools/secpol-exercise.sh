@@ -12,19 +12,28 @@
 # privileges would be recorded as needed.
 #
 # QNX_BUILD_VM  ssh host of the build VM (default qnx-build)
+# QNX_TARGET    IP of the QNX target (default: the image's DHCP lease,
+#               tools/target-lease.sh)
 set -euo pipefail
 
 VM=${QNX_BUILD_VM:-qnx-build}
 cd "$(dirname "$0")/.."
 
-ssh -o BatchMode=yes "$VM" bash -s > image/secpol-generated.txt <<'EOF'
+# Saved only if the run succeeded, so a failed run keeps the last file.
+out=image/secpol-generated.txt
+tmp=$out.new
+trap 'rm -f "$tmp"' EXIT
+cat tools/target-lease.sh - <<'EOF' | ssh -o BatchMode=yes "$VM" bash -s -- "${QNX_TARGET:-auto}" > "$tmp"
 set -euo pipefail
-ip=$(sudo -n virsh net-dhcp-leases default | awk '/ipv4/ {print $1, $2, $5}' | sort | tail -1 | awk '{print $3}' | cut -d/ -f1)
+# stdout becomes image/secpol-generated.txt, so only the recorded policy may
+# go there: keep it as fd 3 and send everything else to stderr.
+exec 3>&1 1>&2
+ip=$(target_ip "$1")
 # slay exits with the number of processes it signalled, so no set -e here.
-t() { ssh -n -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@"$ip" "$@" || true; }
+t() { ssh -n "${TARGET_SSH_OPTS[@]}" root@"$ip" "$@" || true; }
 hmi() { curl -s -m 3 -X POST -H "X-HMI: 1" "http://$ip:8080/api/cmd/$1" >/dev/null; sleep "${2:-1}"; }
 
-echo "exercising $ip" >&2
+echo "exercising $ip"
 # The operator: the HMI page and every button.
 curl -s -m 3 "http://$ip:8080/" >/dev/null
 curl -s -m 3 "http://$ip:8080/api/state" >/dev/null
@@ -33,7 +42,7 @@ hmi start 3; hmi jam 2; hmi start 2; hmi motor 2; hmi start 2
 hmi estop 1; hmi estop_reset 1; hmi start 2; hmi stop 1
 
 # SCADA: every Modbus function the server has.
-python3 ~/qnx-plc/tools/modbus-client.py "$ip" check >&2 || true
+python3 ~/qnx-plc/tools/modbus-client.py "$ip" check </dev/null || true
 
 # Maintenance from a root shell: look around, read the I/O, logs, a trace.
 t 'pidin -f anU_ >/dev/null; cat /dev/plc/io >/dev/null; tail -2 /data/plc/plc-scan.log >/dev/null;
@@ -43,7 +52,7 @@ t 'on -T plc_modbus_t -u 604:604 true'    # what attack.sh does to take the Modb
 # The load test (tools/load-test.sh): measuring scans, CPU hogs, a kernel trace,
 # with the HMI and Modbus busy.
 ( for i in $(seq 200); do curl -s -m 2 "http://$ip:8080/api/state" >/dev/null; done ) &
-t 'cd /system/share/plc && sh load.sh 4 >&2'
+t 'cd /system/share/plc && sh load.sh 4'
 wait
 
 # Failures plc-super must handle: a crash, a hang, the I/O manager dying.
@@ -54,8 +63,10 @@ t 'slay -s KILL plc-hmi'; sleep 2
 t 'slay -s KILL plc-modbus'; sleep 2
 t 'slay -s KILL plc-iomgr'; sleep 4
 hmi start 2; hmi stop 1
-python3 ~/qnx-plc/tools/modbus-client.py "$ip" check >/dev/null 2>&1 || true
+python3 ~/qnx-plc/tools/modbus-client.py "$ip" check </dev/null >/dev/null 2>&1 || true
 
-t 'cat /dev/secpolgenerate/errors >&2; cat /dev/secpolgenerate/policy'
+# The policy, to fd 3. Not through t(): if it cannot be read, fail.
+ssh -n "${TARGET_SSH_OPTS[@]}" root@"$ip" 'cat /dev/secpolgenerate/errors >&2; cat /dev/secpolgenerate/policy' >&3
 EOF
-echo "saved image/secpol-generated.txt ($(wc -l < image/secpol-generated.txt) lines): review it before use"
+mv "$tmp" "$out"
+echo "saved $out ($(wc -l < "$out") lines): review it before use"

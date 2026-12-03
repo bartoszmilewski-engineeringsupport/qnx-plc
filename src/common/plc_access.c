@@ -8,7 +8,7 @@
 
 const char *plc_perm_name(plc_perm_t p)
 {
-    static const char *const names[PLC_PERM_COUNT] = { "control", "field", "force", "operate", "read" };
+    static const char *const names[PLC_PERM_COUNT] = { "control", "field", "force", "operate", "read", "estop" };
     return (unsigned)p < PLC_PERM_COUNT ? names[p] : "?";
 }
 
@@ -29,6 +29,17 @@ plc_perm_t plc_cmd_perm(const char *line)
     char *save = NULL;
     for (char *t = strtok_r(copy, " \t\r\n", &save); t && n < 7; t = strtok_r(NULL, " \t\r\n", &save)) {
         tok[n++] = t;
+    }
+    /* The simulated e-stop, exactly as the HMI sends it: pressed (the
+     * normally closed DI2 forced off, latched) and reset (released). Only
+     * the safe direction: DI2 on, the bypass, needs FORCE. */
+    _Static_assert(DI_ESTOP_NC == 2, "update the e-stop bit below");
+    if (n == 4 && strcmp(tok[0], "force") == 0 && strcmp(tok[1], "di") == 0 &&
+        strcmp(tok[2], "2") == 0 && strcmp(tok[3], "off") == 0) {
+        return PLC_PERM_ESTOP;
+    }
+    if (n == 3 && strcmp(tok[0], "release") == 0 && strcmp(tok[1], "di") == 0 && strcmp(tok[2], "2") == 0) {
+        return PLC_PERM_ESTOP;
     }
     if (n != 6 || strcmp(tok[0], "force") != 0 || strcmp(tok[1], "di") != 0 || strcmp(tok[4], "for") != 0) {
         return PLC_PERM_FORCE;

@@ -10,7 +10,8 @@
 # Deploying stops any running plc-* programs on the target first.
 #
 # QNX_BUILD_VM  ssh host of the build VM (default qnx-build)
-# QNX_TARGET    IP of the QNX target (default: newest libvirt DHCP lease)
+# QNX_TARGET    IP of the QNX target (default: the DHCP lease of the image in
+#               ~/qnxvm on the build VM, found by its MAC: tools/target-lease.sh)
 set -euo pipefail
 
 VM=${QNX_BUILD_VM:-qnx-build}
@@ -35,17 +36,14 @@ fi
 # ssh joins its arguments into one remote command line, so quote each value
 # and never send an empty one (it would vanish and shift the rest).
 REMOTE="bash -s -- $(printf '%q ' "${QNX_TARGET:-auto}" "${CMD:-none}")"
-"${SSH[@]}" "$VM" "$REMOTE" <<'EOF'
+cat tools/target-lease.sh - <<'EOF' | "${SSH[@]}" "$VM" "$REMOTE"
 set -euo pipefail
-target=$1; cmd=$2
-if [ "$target" = auto ]; then
-    target=$(sudo -n virsh net-dhcp-leases default | awk '/ipv4/ {print $1, $2, $5}' | sort | tail -1 | awk '{print $3}' | cut -d/ -f1 || true)
-fi
-if [ -z "$target" ]; then
+cmd=$2
+if ! target=$(target_ip "$1"); then
     echo "no QNX target running (cd ~/qnxvm && mkqnximage --run=-h); built but not deployed"
     exit 1
 fi
-opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
+opts=("${TARGET_SSH_OPTS[@]}")
 ssh -n "${opts[@]}" root@"$target" \
     'for p in plc-super plc-modbus plc-hmi plc-scan plc-sim plc-iomgr; do slay -f "$p" >/dev/null 2>&1 || true; done
      running() { pidin -f n | grep -q "/plc-"; }

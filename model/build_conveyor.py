@@ -23,8 +23,8 @@ Objects the web page moves or recolours, by name:
   PE1_Sensor, PE2_Sensor    photo-eye heads (beam drawn by the page)
   PE1_Reflector, PE2_Reflector
   Lamp_Green, Lamp_Red      stack light segments
-  M1_Fan                    motor fan, turns while M1 runs
-  M1_Motor, OP_Box          where the page puts alarm markers and labels
+  M1_Fan, M2_Fan            motor fans, turn while M1 / M2 run
+  M1_Motor, M2_Motor, OP_Box   where the page puts alarm markers and labels
   Tote                      one crate, origin at its leading bottom edge; the
                             page clones it for every tote on the belt or infeed
 """
@@ -465,6 +465,40 @@ def cyl(name, r, length, axis, loc, material, coll, segs=24, bevel=0.0, r2=None)
     return ob
 
 
+def gearmotor(prefix, gx, d, coll):
+    """Shaft-mounted gear motor on the operator-side end of the pulley shaft at
+    x = gx; the motor runs under the belt towards d (-1: -x, +1: +x).
+    Returns the gearbox centre on the shaft (x, y, z)."""
+    gy, gz = FRAME_Y + 0.11, BELT_TOP - BELT_T - PULLEY_R
+    X = lambda dx: gx + d * dx
+    fins = prefix + "_Fins"
+    box(f"{prefix}_Gearbox", (0.16, 0.11, 0.2), (X(0.03), gy, gz - 0.04), MATS["gearbox"], coll, bevel=0.01)
+    box(f"{prefix}_TorqueArm", (0.03, 0.035, 0.16), (X(0.07), FRAME_Y + 0.0375, gz - 0.13), MATS["steel_dark"], coll, bevel=0.002)
+    bolt((X(0.07), FRAME_Y + 0.055, gz - 0.19), (0, 1, 0))
+    cyl(f"{prefix}_Flange", 0.07, 0.03, "x", (X(0.125), gy, gz - 0.1), MATS["gearbox"], coll, segs=32, bevel=0.003)
+    cyl(f"{prefix}_Motor", 0.062, 0.2, "x", (X(0.24), gy, gz - 0.1), MATS["motor"], coll, segs=32)
+    for i in range(16):                 # cooling fins
+        a = 2 * math.pi * i / 16
+        if abs(math.sin(a) - 1) < 0.2:
+            continue                    # under the terminal box
+        r = Matrix.Rotation(a + math.pi / 2, 3, "X")
+        add(fins, bm_box((0.18, 0.005, 0.011)), T((X(0.24), gy + 0.067 * math.cos(a), gz - 0.1 + 0.067 * math.sin(a)), r),
+            MATS["motor"])
+    cyl(f"{prefix}_FanCover", 0.066, 0.05, "x", (X(0.365), gy, gz - 0.1), MATS["gearbox"], coll, segs=32, bevel=0.004)
+    fan = cyl(f"{prefix}_Fan", 0.05, 0.004, "x", (X(0.392), gy, gz - 0.1), MATS["cap"], coll, segs=6)
+    box(f"{prefix}_FanBlade", (0.008, 0.09, 0.012), (0, 0, 0), MATS["cap"], coll, bevel=0).parent = fan
+    box(f"{prefix}_TerminalBox", (0.08, 0.07, 0.04), (X(0.22), gy, gz - 0.1 + 0.075), MATS["gearbox"], coll, bevel=0.004)
+    box(f"{prefix}_TerminalLid", (0.084, 0.074, 0.006), (X(0.22), gy, gz - 0.1 + 0.098), MATS["gearbox"], coll, bevel=0.002)
+    for dx in (-0.035, 0.035):
+        for dy in (-0.03, 0.03):
+            bolt((X(0.22) + dx, gy + dy, gz - 0.1 + 0.101), (0, 0, 1), size=0.55)
+    cyl(f"{prefix}_Gland", 0.009, 0.02, "y", (X(0.2), gy + 0.045, gz - 0.1 + 0.075), MATS["cap"], coll, segs=12)
+    add(fins, bm_torus(0.014, 0.004, 16, 8), T((X(0.03), gy, gz + 0.08)), MATS["zinc"], smooth=True)   # eye bolt
+    add(fins, bm_cyl(0.005, 0.02, "z", segs=8), T((X(0.03), gy, gz + 0.065)), MATS["zinc"])
+    box(f"{prefix}_Nameplate", (0.07, 0.0015, 0.045), (X(0.04), gy + 0.0558, gz - 0.06), MATS["plate"], coll, bevel=0.0005)
+    return gx, gy, gz
+
+
 def build():
     for o in list(bpy.data.objects):
         bpy.data.objects.remove(o)
@@ -541,32 +575,11 @@ def build():
         cyl(f"PE{k}_Connector", 0.006, 0.014, "z", (0, 0, -0.032), MATS["zinc"], coll, segs=12).parent = s
         box(f"PE{k}_Reflector", (0.05, 0.006, 0.05), (px, -(FRAME_Y + 0.031), zb), MATS["reflector"], coll, bevel=0.002)
 
-    # --- M1: shaft-mounted gear motor at the head pulley, operator side ---
-    gx, gy, gz = BELT_LEN, FRAME_Y + 0.11, BELT_TOP - BELT_T - PULLEY_R
-    box("M1_Gearbox", (0.16, 0.11, 0.2), (gx - 0.03, gy, gz - 0.04), MATS["gearbox"], coll, bevel=0.01)
-    box("M1_TorqueArm", (0.03, 0.035, 0.16), (gx - 0.07, FRAME_Y + 0.0375, gz - 0.13), MATS["steel_dark"], coll, bevel=0.002)
-    bolt((gx - 0.07, FRAME_Y + 0.055, gz - 0.19), (0, 1, 0))
-    cyl("M1_Flange", 0.07, 0.03, "x", (gx - 0.125, gy, gz - 0.1), MATS["gearbox"], coll, segs=32, bevel=0.003)
-    cyl("M1_Motor", 0.062, 0.2, "x", (gx - 0.24, gy, gz - 0.1), MATS["motor"], coll, segs=32)
-    for i in range(16):                 # cooling fins
-        a = 2 * math.pi * i / 16
-        if abs(math.sin(a) - 1) < 0.2:
-            continue                    # under the terminal box
-        r = Matrix.Rotation(a + math.pi / 2, 3, "X")
-        add("M1_Fins", bm_box((0.18, 0.005, 0.011)), T((gx - 0.24, gy + 0.067 * math.cos(a), gz - 0.1 + 0.067 * math.sin(a)), r),
-            MATS["motor"])
-    cyl("M1_FanCover", 0.066, 0.05, "x", (gx - 0.365, gy, gz - 0.1), MATS["gearbox"], coll, segs=32, bevel=0.004)
-    fan = cyl("M1_Fan", 0.05, 0.004, "x", (gx - 0.392, gy, gz - 0.1), MATS["cap"], coll, segs=6)
-    box("M1_FanBlade", (0.008, 0.09, 0.012), (0, 0, 0), MATS["cap"], coll, bevel=0).parent = fan
-    box("M1_TerminalBox", (0.08, 0.07, 0.04), (gx - 0.22, gy, gz - 0.1 + 0.075), MATS["gearbox"], coll, bevel=0.004)
-    box("M1_TerminalLid", (0.084, 0.074, 0.006), (gx - 0.22, gy, gz - 0.1 + 0.098), MATS["gearbox"], coll, bevel=0.002)
-    for dx in (-0.035, 0.035):
-        for dy in (-0.03, 0.03):
-            bolt((gx - 0.22 + dx, gy + dy, gz - 0.1 + 0.101), (0, 0, 1), size=0.55)
-    cyl("M1_Gland", 0.009, 0.02, "y", (gx - 0.2, gy + 0.045, gz - 0.1 + 0.075), MATS["cap"], coll, segs=12)
-    add("M1_Fins", bm_torus(0.014, 0.004, 16, 8), T((gx - 0.03, gy, gz + 0.08)), MATS["zinc"], smooth=True)   # eye bolt
-    add("M1_Fins", bm_cyl(0.005, 0.02, "z", segs=8), T((gx - 0.03, gy, gz + 0.065)), MATS["zinc"])
-    box("M1_Nameplate", (0.07, 0.0015, 0.045), (gx - 0.04, gy + 0.0558, gz - 0.06), MATS["plate"], coll, bevel=0.0005)
+    # --- M1: shaft-mounted gear motor at C1's head pulley, operator side ---
+    gx, gy, gz = gearmotor("M1", BELT_LEN, -1, coll)
+    # --- M2: the same gear motor on C2's tail pulley, at the C1/C2 junction,
+    # turned round so it hangs under C2 next to C2's first leg ---
+    m2x, m2y, m2z = gearmotor("M2", C2_X0, 1, coll)
 
     # --- infeed: gravity roller table with the release gate Y3 ---
     ix0, ix1 = -1.0, -0.07
@@ -625,15 +638,18 @@ def build():
         for dy in (-0.1, 0.1):
             bolt((sx + dx, sy + dy, 0.012), (0, 0, 1))
     profile("OP_Stand", 0.05, 1.25 - 0.012, "z", (sx, sy, 0.012 + (1.25 - 0.012) / 2), caps=(False, True))
-    pb = box("OP_Box", (0.2, 0.09, 0.26), (sx, sy - 0.07, 1.12), MATS["panel"], coll, bevel=0.006)
-    face_y = sy - 0.07 - 0.045
-    cyl("OP_Start", 0.016, 0.02, "y", (sx, face_y - 0.006, 1.19), MATS["btn_green"], coll, segs=24, bevel=0.002)
-    cyl("OP_Stop", 0.016, 0.02, "y", (sx, face_y - 0.006, 1.13), MATS["btn_red"], coll, segs=24, bevel=0.002)
-    cyl("OP_EstopCollar", 0.034, 0.008, "y", (sx, face_y - 0.004, 1.05), MATS["collar"], coll, segs=32)
-    cyl("OP_Estop", 0.024, 0.03, "y", (sx, face_y - 0.02, 1.05), MATS["btn_red"], coll, segs=32, bevel=0.006)
+    # the box hangs on the aisle side of its stand, buttons towards the aisle:
+    # the operator faces the panel with the line behind it
+    by = sy + 0.07
+    pb = box("OP_Box", (0.2, 0.09, 0.26), (sx, by, 1.12), MATS["panel"], coll, bevel=0.006)
+    face_y = by + 0.045
+    cyl("OP_Start", 0.016, 0.02, "y", (sx, face_y + 0.006, 1.19), MATS["btn_green"], coll, segs=24, bevel=0.002)
+    cyl("OP_Stop", 0.016, 0.02, "y", (sx, face_y + 0.006, 1.13), MATS["btn_red"], coll, segs=24, bevel=0.002)
+    cyl("OP_EstopCollar", 0.034, 0.008, "y", (sx, face_y + 0.004, 1.05), MATS["collar"], coll, segs=32)
+    cyl("OP_Estop", 0.024, 0.03, "y", (sx, face_y + 0.02, 1.05), MATS["btn_red"], coll, segs=32, bevel=0.006)
     for z in (1.19, 1.13):
-        add("OP_Stand", bm_box((0.05, 0.0015, 0.012)), T((sx, face_y - 0.0008, z + 0.027)), MATS["label"])
-    add("OP_Stand", bm_cyl(0.008, 0.016, "z", segs=12), T((sx, sy - 0.07, 1.12 - 0.138)), MATS["cap"])     # gland
+        add("OP_Stand", bm_box((0.05, 0.0015, 0.012)), T((sx, face_y + 0.0008, z + 0.027)), MATS["label"])
+    add("OP_Stand", bm_cyl(0.008, 0.016, "z", segs=12), T((sx, by, 1.12 - 0.138)), MATS["cap"])     # gland
     cyl("SL_Pole", 0.012, 0.2, "z", (sx, sy, 1.353), MATS["alu"], coll, segs=16)
     cyl("SL_Base", 0.035, 0.03, "z", (sx, sy, 1.465), MATS["cap"], coll, segs=32, bevel=0.003)
     cyl("Lamp_Green", 0.033, 0.07, "z", (sx, sy, 1.515), MATS["lamp_green"], coll, segs=32)
@@ -657,7 +673,7 @@ def build():
         foot(lx, CAB_Y - 0.125)
     for z in (cz0 + 0.06, cz0 + 0.27):
         profile("CAB_Stand", 0.04, 0.26, "x", (CAB_X, CAB_Y - 0.125, z), caps=(False, False))
-    for i in range(5):                  # cable glands under the cabinet
+    for i in range(6):                  # cable glands under the cabinet
         add("CAB_Parts", bm_cyl(0.008, 0.018, "z", segs=12), T((CAB_X + 0.1 - i * 0.03, CAB_Y + 0.02, cz0 - 0.009)), MATS["cap"])
 
     # --- cable tray on the operator side, from the cabinet to the motor ---
@@ -681,11 +697,23 @@ def build():
         return [(x, y, floor_z + 0.02), (x - 0.08, y, floor_z), (TRAY_X[0] + 0.25, y, floor_z),
                 (TRAY_X[0] + 0.08, y, floor_z + 0.01), (gx_, CAB_Y + 0.02, cz0 - 0.06), (gx_, CAB_Y + 0.02, cz0 - 0.018)]
     for k, px in enumerate(PE_X):
-        cable([(px, FRAME_Y + 0.025, BELT_TOP + 0.05 - 0.04), (px + 0.03, FRAME_Y + 0.035, BELT_TOP - 0.02), (px + 0.05, FRAME_Y + 0.065, 0.6),
-               (px + 0.05, TRAY_Y - 0.02 + k * 0.01, floor_z + 0.08)] + to_cabinet(px + 0.02, -0.02 + k * 0.01, k)[1:],
-              material=MATS["cable_grey"])
+        dy = -0.02 + k * 0.01
+        if px > gx - 0.4:
+            # PE2 sits over M1's gearbox: out over the motor flange, in the gap
+            # before the gearbox, then down outside the flange into the tray
+            pts = [(px, FRAME_Y + 0.025, BELT_TOP + 0.01), (px - 0.025, FRAME_Y + 0.04, BELT_TOP - 0.03),
+                   (px - 0.03, gy + 0.03, gz + 0.005), (px - 0.03, gy + 0.1, gz - 0.06), (px - 0.03, gy + 0.09, 0.52),
+                   (px - 0.03, TRAY_Y + dy, floor_z + 0.06)] + to_cabinet(px - 0.02, dy, k)[1:]
+        else:
+            pts = [(px, FRAME_Y + 0.025, BELT_TOP + 0.05 - 0.04), (px + 0.03, FRAME_Y + 0.035, BELT_TOP - 0.02), (px + 0.05, FRAME_Y + 0.065, 0.6),
+                   (px + 0.05, TRAY_Y + dy, floor_z + 0.08)] + to_cabinet(px + 0.02, dy, k)[1:]
+        cable(pts, material=MATS["cable_grey"])
     cable([(gx - 0.2, gy + 0.055, gz - 0.025), (gx - 0.2, gy + 0.085, gz - 0.05), (gx - 0.22, TRAY_Y + 0.02, 0.55),
            (gx - 0.25, TRAY_Y + 0.02, floor_z + 0.05)] + to_cabinet(gx - 0.3, 0.02, 2)[1:], r=0.005)
+    # M2: down from its terminal box, back under M1 into the end of the tray
+    cable([(m2x + 0.2, m2y + 0.055, m2z - 0.025), (m2x + 0.2, m2y + 0.088, m2z - 0.05), (m2x + 0.19, m2y + 0.1, 0.5),
+           (m2x - 0.02, TRAY_Y + 0.035, 0.46), (TRAY_X[1] - 0.04, TRAY_Y + 0.035, floor_z + 0.04)]
+          + to_cabinet(TRAY_X[1] - 0.12, 0.035, 5)[1:], r=0.005)
     cable([(GX, 0.17, BELT_TOP - 0.22), (GX, 0.2, BELT_TOP - 0.27), (-0.05, TRAY_Y - 0.01, floor_z + 0.06)]
           + to_cabinet(-0.07, 0.005, 3)[1:])
     # operator station: down inside its stand, then under a floor ramp to the cabinet

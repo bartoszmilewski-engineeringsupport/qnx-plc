@@ -7,7 +7,9 @@
  *   More than 5 deaths within 60 s is a crash loop: the process is left
  *   down (FAILED). For the PLC that means the outputs stay safe and a person
  *   has to look, rather than a broken program flapping the line.
- *   A process that exits with status 0 ended on purpose and is not restarted.
+ *   Any end is a death, exit status 0 included: a PLC process has no reason
+ *   to end by itself, and a stray SIGTERM must not leave the line without
+ *   its controller or I/O. Only plc-super shutting down ends it for good.
  *
  * Pure C, no OS calls: time comes in as milliseconds, so the policy is tested
  * on the build host.
@@ -23,7 +25,7 @@ typedef enum {
     SV_WAITING = 0,   /* not running; (re)start due at due_ms */
     SV_RUNNING,
     SV_FAILED,        /* crash loop: given up */
-    SV_DONE,          /* exited with status 0: not restarted */
+    SV_DONE,          /* ended while plc-super was stopping: not restarted */
 } sv_state_t;
 
 typedef struct {
@@ -51,9 +53,10 @@ void sv_init(sv_child_t *c, const sv_policy_t *p);
 /* The process was started (spawned) at now. */
 void sv_started(sv_child_t *c, uint64_t now_ms);
 
-/* The process ended (or could not be spawned) at now. clean = exit status 0.
- * Returns the new state: SV_WAITING with due_ms set, SV_FAILED or SV_DONE. */
-sv_state_t sv_exited(sv_child_t *c, uint64_t now_ms, int clean);
+/* The process ended (or could not be spawned) at now, however it ended.
+ * stopping = plc-super is shutting down, so it stays down. Returns the new
+ * state: SV_WAITING with due_ms set, SV_FAILED or SV_DONE (stopping only). */
+sv_state_t sv_exited(sv_child_t *c, uint64_t now_ms, int stopping);
 
 /* Is a (re)start due? */
 int sv_due(const sv_child_t *c, uint64_t now_ms);

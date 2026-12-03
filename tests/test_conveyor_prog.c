@@ -309,7 +309,8 @@ static void test_jam_timer_holds_through_pauses(void)
     in.di &= ~PLC_BIT(DI_START_PB);
     CHECK(c.state == CONV_RUNNING);
 
-    in.di |= PLC_BIT(DI_PE_OUTFEED) | PLC_BIT(DI_MOTOR_FB);   /* stuck tote, belt turning */
+    in.di |= PLC_BIT(DI_PE_OUTFEED) | PLC_BIT(DI_MOTOR_FB)    /* stuck tote, belt turning */
+           | PLC_BIT(DI_MOTOR2_FB);
     uint32_t t_ms = 0, running_ms = 0;
     while (c.state == CONV_RUNNING && t_ms < 30000) {
         int ready = (t_ms % 3000) < 2000;                      /* 2 s ready, 1 s busy */
@@ -327,10 +328,91 @@ static void test_jam_timer_holds_through_pauses(void)
     CHECK(t_ms > running_ms);                                  /* there were pauses */
 }
 
+/* Direct scans: C2 (M2) starts first; C1 (M1) waits for M2's feedback, and
+ * M1's own feedback timer does not run while it waits. */
+static void test_c2_starts_before_c1(void)
+{
+    conv_prog_t c;
+    conv_params_t p;
+    plc_inputs_t in;
+    plc_outputs_t out;
+    conv_default_params(&p);
+    conv_init(&c, &p);
+    memset(&in, 0, sizeof in);
+    in.status = PLC_STATUS_FIELD_OK;
+    in.di = PLC_BIT(DI_STOP_PB_NC) | PLC_BIT(DI_ESTOP_NC) | PLC_BIT(DI_DOWNSTREAM_READY);
+    conv_scan(&c, &in, &out, STEP_MS);
+    in.di |= PLC_BIT(DI_START_PB);
+    conv_scan(&c, &in, &out, STEP_MS);
+    in.di &= ~PLC_BIT(DI_START_PB);
+    CHECK(c.state == CONV_RUNNING);
+    CHECK(out.dq & PLC_BIT(DQ_MOTOR2_RUN));
+    CHECK(!(out.dq & PLC_BIT(DQ_MOTOR_RUN)));       /* no M2 feedback yet */
+    CHECK(!(out.dq & PLC_BIT(DQ_INFEED_RELEASE)));
+
+    for (int i = 0; i < 50; i++) {                   /* 0.5 s: M2 still starting */
+        conv_scan(&c, &in, &out, STEP_MS);
+    }
+    CHECK(c.state == CONV_RUNNING);
+    CHECK(c.motor_wait_ms == 0);
+    CHECK(!(out.dq & PLC_BIT(DQ_MOTOR_RUN)));
+
+    in.di |= PLC_BIT(DI_MOTOR2_FB);                  /* C2 runs: C1 may start */
+    conv_scan(&c, &in, &out, STEP_MS);
+    CHECK(out.dq & PLC_BIT(DQ_MOTOR_RUN));
+    CHECK(out.dq & PLC_BIT(DQ_MOTOR2_RUN));
+}
+
+static void test_m2_without_feedback_faults(void)
+{
+    loop_t l;
+    loop_init(&l, 8, 0);
+    sim_set_motor2_broken(&l.sim, 1);
+    press_start(&l);
+    CHECK(l.prog.state == CONV_RUNNING);
+    CHECK(!out_on(&l, DQ_MOTOR_RUN));                /* C1 never starts */
+    loop_run(&l, 1.5);
+    CHECK(l.prog.state == CONV_FAULT);
+    CHECK(l.prog.fault == CONV_FAULT_MOTOR2);
+    CHECK(!out_on(&l, DQ_MOTOR_RUN));
+    CHECK(!out_on(&l, DQ_MOTOR2_RUN));
+    CHECK(l.sim.v == 0.0);
+}
+
+/* M2 fails while the line runs: C1 stops at once (no tote is pushed onto a
+ * belt that does not move), then the line trips on M2, not on M1. */
+static void test_m2_lost_stops_c1(void)
+{
+    loop_t l;
+    loop_init(&l, 8, 0);
+    press_start(&l);
+    loop_run(&l, 20.0);
+    CHECK(l.prog.state == CONV_RUNNING);
+    CHECK(l.sim.delivered > 0);
+    sim_set_motor2_broken(&l.sim, 1);
+    loop_run(&l, 0.3);                               /* M2 coasting down */
+    CHECK(!out_on(&l, DQ_MOTOR_RUN));
+    uint64_t delivered = l.sim.delivered;
+    loop_run(&l, 1.5);
+    CHECK(l.prog.state == CONV_FAULT);
+    CHECK(l.prog.fault == CONV_FAULT_MOTOR2);
+    CHECK(l.sim.delivered <= delivered + 1);         /* at most one already crossing */
+    CHECK(l.sim.v == 0.0 && l.sim.v2 == 0.0);
+
+    sim_set_motor2_broken(&l.sim, 0);                /* repaired: reset, start */
+    press_start(&l);
+    CHECK(l.prog.state == CONV_STOPPED);
+    press_start(&l);
+    loop_run(&l, 10.0);
+    CHECK(l.prog.state == CONV_RUNNING);
+    CHECK(l.sim.delivered > delivered + 2);
+}
+
 static void test_names(void)
 {
     CHECK(strcmp(conv_state_name(CONV_RUNNING), "RUNNING") == 0);
     CHECK(strcmp(conv_fault_name(CONV_FAULT_JAM_OUT), "jam at outfeed") == 0);
+    CHECK(strcmp(conv_fault_name(CONV_FAULT_MOTOR2), "no C2 motor feedback") == 0);
     CHECK(strcmp(conv_fault_name((conv_fault_t)99), "?") == 0);
 }
 
@@ -349,6 +431,9 @@ int main(void)
     test_io_lost_while_running();
     test_start_held_through_io_loss_does_not_start();
     test_jam_timer_holds_through_pauses();
+    test_c2_starts_before_c1();
+    test_m2_without_feedback_faults();
+    test_m2_lost_stops_c1();
     test_names();
     return check_summary("conveyor_prog");
 }

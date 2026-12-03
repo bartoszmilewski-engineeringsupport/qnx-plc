@@ -69,11 +69,26 @@ void io_image_inputs(const io_image_t *img, plc_inputs_t *in, uint64_t now_ns);
 /* Outputs as the field sees them: controller values, or zero when safe. */
 void io_image_outputs(const io_image_t *img, plc_outputs_t *out);
 
+/* io_image_command flags */
+#define IO_CMD_OPERATE_ONLY 0x1u   /* the writer may only press buttons (plc_access.h: operate) */
+
 /* One text command: "force di <bit> on|off [for <ms>]", "release di <bit>",
  * "release all". A force "for" ms ends by itself (at the next
  * io_image_check after that). Blank lines and "#" comments are ignored.
- * EINVAL if bad. */
-int  io_image_command(io_image_t *img, const char *line, uint64_t now_ns);
+ *   EINVAL  bad command
+ *   EPERM   it would force a normally closed safety input (STOP DI1, e-stop
+ *           DI2) on, which defeats it: those may only be forced off; or,
+ *           with IO_CMD_OPERATE_ONLY, it is not a timed force
+ *   EBUSY   a timed force on a bit with a plain force; with
+ *           IO_CMD_OPERATE_ONLY also on a bit with a timed force of the
+ *           other value (a press may only extend a force it agrees with) */
+int  io_image_command(io_image_t *img, const char *line, uint64_t now_ns, unsigned flags);
+
+/* Does a scan of period_us at priority prio fit a watchdog of timeout_ms
+ * whose pulse runs at wd_prio? NULL if it does, else why not. The watchdog
+ * must outrank the scan (or a scan stuck in a loop starves it) and allow at
+ * least 5 periods (or ordinary jitter trips it). */
+const char *io_watchdog_fits(unsigned long period_us, int prio, unsigned long timeout_ms, int wd_prio);
 
 /* State for a supervisor. */
 void io_image_status(const io_image_t *img, plc_io_status_t *st, uint64_t now_ns);

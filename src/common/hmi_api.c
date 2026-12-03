@@ -146,14 +146,16 @@ static const hmi_button_t g_buttons[] = {
     /* Pushbuttons act like the ones in the field, through input forcing.
      * plc-iomgr ends a momentary press itself after 500 ms, so it cannot
      * stay pressed if the HMI dies or stalls. */
-    { "start",       "force di 0 on for 500",  HMI_SIG_NONE },
-    { "stop",        "force di 1 off for 500", HMI_SIG_NONE },
+    { "start",       "force di 0 on for 500",  HMI_SIG_NONE,  0 },
+    { "stop",        "force di 1 off for 500", HMI_SIG_NONE,  0 },
     /* Latched until reset. A real e-stop is hard-wired, never only an HMI
-     * button; this one is for the demo. */
-    { "estop",       "force di 2 off",         HMI_SIG_NONE },
-    { "estop_reset", "release di 2",           HMI_SIG_NONE },
-    { "jam",         NULL,                     HMI_SIG_JAM },
-    { "motor",       NULL,                     HMI_SIG_MOTOR },
+     * button; this one is for the demo, so it is a test tool like the
+     * faults: anyone who can reach the page must not trip or reset it. */
+    { "estop",       "force di 2 off",         HMI_SIG_NONE,  1 },
+    { "estop_reset", "release di 2",           HMI_SIG_NONE,  1 },
+    { "jam",         NULL,                     HMI_SIG_JAM,   1 },
+    { "motor",       NULL,                     HMI_SIG_MOTOR, 1 },
+    { "motor2",      NULL,                     HMI_SIG_MOTOR2, 1 },
 };
 
 const hmi_button_t *hmi_button(const char *name)
@@ -162,6 +164,14 @@ const hmi_button_t *hmi_button(const char *name)
         if (strcmp(g_buttons[i].name, name) == 0) {
             return &g_buttons[i];
         }
+    }
+    return NULL;
+}
+
+const char *hmi_cmd_refusal(const hmi_button_t *b, int test_mode)
+{
+    if (b->test_only && !test_mode) {
+        return "{\"ok\":false,\"error\":\"a simulation and test function: plc-hmi runs without -T\"}";
     }
     return NULL;
 }
@@ -193,6 +203,17 @@ static void put(out_t *o, const char *fmt, ...)
 static const char *b(uint32_t v)
 {
     return v ? "true" : "false";
+}
+
+/* prefix, then v with prec decimals, or null: JSON has no NaN or Infinity,
+ * and the page's JSON.parse would fail on the whole answer. */
+static void put_num(out_t *o, const char *prefix, double v, int prec)
+{
+    if (__builtin_isfinite(v)) {
+        put(o, "%s%.*f", prefix, prec, v);
+    } else {
+        put(o, "%snull", prefix);
+    }
 }
 
 static void put_io(out_t *o, const hmi_view_t *v)
@@ -229,17 +250,24 @@ static void put_sim(out_t *o, const hmi_view_t *v)
         return;
     }
     const plc_sim_shm_t *s = &v->sim;
-    put(o, ",\"sim\":{\"ok\":true,\"pid\":%d,\"t\":%.2f,\"belt\":%.3f,\"tote\":%.3f,\"pe_in\":%.3f,"
-           "\"pe_out\":%.3f,\"speed\":%.3f,\"totes\":[",
-        (int)s->pid, s->t_s, s->belt_len_m, s->tote_len_m, s->pe_in_m, s->pe_out_m, s->speed_mps);
+    put(o, ",\"sim\":{\"ok\":true,\"pid\":%d", (int)s->pid);
+    put_num(o, ",\"t\":", s->t_s, 2);
+    put_num(o, ",\"belt\":", s->belt_len_m, 3);
+    put_num(o, ",\"tote\":", s->tote_len_m, 3);
+    put_num(o, ",\"pe_in\":", s->pe_in_m, 3);
+    put_num(o, ",\"pe_out\":", s->pe_out_m, 3);
+    put_num(o, ",\"speed\":", s->speed_mps, 3);
+    put(o, ",\"totes\":[");
     int n = s->ntotes < 0 ? 0 : s->ntotes > PLC_SHM_TOTES ? PLC_SHM_TOTES : s->ntotes;
     for (int i = 0; i < n; i++) {
-        put(o, "%s%.3f", i ? "," : "", s->tote_m[i]);
+        put_num(o, i ? "," : "", s->tote_m[i], 3);
     }
     put(o, "],\"queue\":%d,\"delivered\":%u,\"motor\":%s,\"release\":%s,\"ds_ready\":%s,"
-           "\"jammed\":%s,\"motor_broken\":%s,\"io\":%s}",
+           "\"jammed\":%s,\"motor_broken\":%s,\"io\":%s",
         (int)s->queue, (unsigned)s->delivered, b(s->motor_on), b(s->release_on), b(s->ds_ready),
         b(s->jammed), b(s->motor_broken), b(s->io_connected));
+    put_num(o, ",\"speed2\":", s->speed2_mps, 3);
+    put(o, ",\"motor2\":%s,\"motor2_broken\":%s}", b(s->motor2_on), b(s->motor2_broken));
 }
 
 static void put_scan(out_t *o, const hmi_view_t *v)
@@ -267,7 +295,7 @@ int hmi_state_json(const hmi_view_t *v, char *buf, size_t len)
     put_io(&o, v);
     put_sim(&o, v);
     put_scan(&o, v);
-    put(&o, ",\"uptime_s\":%.3f}", v->uptime_ms / 1000.0);
+    put(&o, ",\"uptime_s\":%.3f,\"test_mode\":%s}", v->uptime_ms / 1000.0, b((uint32_t)v->test_mode));
     return o.full ? -1 : (int)o.used;
 }
 

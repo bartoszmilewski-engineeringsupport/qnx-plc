@@ -135,11 +135,68 @@ static void test_ready_downstream_takes_totes(void)
     quiet_plant(&s);
     s.n = 1;
     s.tote[0] = 2.5;
-    run(&s, PLC_BIT(DQ_MOTOR_RUN), 3.0);
+    run(&s, PLC_BIT(DQ_MOTOR_RUN) | PLC_BIT(DQ_MOTOR2_RUN), 3.0);
     CHECK(s.n == 0);
     CHECK(s.delivered == 1);
     sim_inputs(&s, &in);
     CHECK(in.ai[AI_DELIVERED] == 1);
+}
+
+/* C2 stopped: the end stop holds the lead tote even though the area after
+ * C2 is ready; once M2 runs, it crosses. */
+static void test_stopped_c2_holds_totes(void)
+{
+    conveyor_sim_t s;
+    plc_inputs_t in;
+    quiet_plant(&s);
+    s.n = 1;
+    s.tote[0] = 2.5;
+    run(&s, PLC_BIT(DQ_MOTOR_RUN), 3.0);
+    CHECK(s.delivered == 0);
+    CHECK(fabs(s.tote[0] - s.p.belt_len) < 1e-9);
+    CHECK(!sim_transfer_open(&s));
+    sim_inputs(&s, &in);
+    CHECK(!(in.di & PLC_BIT(DI_MOTOR2_FB)));
+    CHECK(in.ai[AI_C2_SPEED_MMS] == 0);
+
+    run(&s, PLC_BIT(DQ_MOTOR_RUN) | PLC_BIT(DQ_MOTOR2_RUN), 2.0);
+    CHECK(s.delivered == 1);
+    CHECK(fabs(s.v2 - s.p.c2_speed) < 1e-9);
+    sim_inputs(&s, &in);
+    CHECK(in.di & PLC_BIT(DI_MOTOR2_FB));
+    CHECK(in.ai[AI_C2_SPEED_MMS] == 600);
+}
+
+/* A tote already crossing when C1 pauses (area after C2 busy) is carried
+ * off by C2, not left straddling the gap. */
+static void test_crossing_tote_finishes_on_c2(void)
+{
+    conveyor_sim_t s;
+    sim_params_t p;
+    sim_default_params(&p);
+    p.arrival_s = 1e9;
+    p.ds_ready_s = 0.0;                           /* never ready */
+    p.ds_busy_s = 1.0;
+    sim_init(&s, &p);
+    s.n = 1;
+    s.tote[0] = p.belt_len + 0.1;                 /* front already on C2 */
+    run(&s, PLC_BIT(DQ_MOTOR2_RUN), 2.0);         /* C1 stopped, C2 runs */
+    CHECK(s.n == 0);
+    CHECK(s.delivered == 1);
+}
+
+static void test_broken_m2_does_not_turn(void)
+{
+    conveyor_sim_t s;
+    plc_inputs_t in;
+    quiet_plant(&s);
+    sim_set_motor2_broken(&s, 1);
+    run(&s, PLC_BIT(DQ_MOTOR_RUN) | PLC_BIT(DQ_MOTOR2_RUN), 1.0);
+    CHECK(s.v2 == 0.0);
+    CHECK(s.v > 0.0);                             /* M1 is a separate motor */
+    sim_inputs(&s, &in);
+    CHECK(!(in.di & PLC_BIT(DI_MOTOR2_FB)));
+    CHECK(in.di & PLC_BIT(DI_MOTOR_FB));
 }
 
 static void test_busy_downstream_stops_and_accumulates(void)
@@ -204,7 +261,7 @@ static void test_jam_holds_lead_tote_at_outfeed_eye(void)
     CHECK(s.tote[0] < s.p.belt_len);
     CHECK(fabs(s.tote[1] - (s.tote[0] - s.p.tote_len)) < 1e-9);  /* pushed up behind */
     sim_set_jam(&s, 0);
-    run(&s, PLC_BIT(DQ_MOTOR_RUN), 5.0);
+    run(&s, PLC_BIT(DQ_MOTOR_RUN) | PLC_BIT(DQ_MOTOR2_RUN), 5.0);
     CHECK(s.delivered == 2);
 }
 
@@ -243,6 +300,9 @@ int main(void)
     test_tote_rides_at_belt_speed();
     test_photo_eyes_see_totes();
     test_ready_downstream_takes_totes();
+    test_stopped_c2_holds_totes();
+    test_broken_m2_does_not_turn();
+    test_crossing_tote_finishes_on_c2();
     test_busy_downstream_stops_and_accumulates();
     test_downstream_cycles();
     test_safe_outputs_stop_everything();

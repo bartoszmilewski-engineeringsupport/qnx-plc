@@ -14,7 +14,10 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 const BELT_TOP = 0.75;
 const C1_END = 3.0, C2_START = 3.16, C2_END = 4.46;
+const TOTE_LEN = 0.4;
 const TOTE_GAP = 0.45;   // tote length 0.4 m plus a 5 cm gap
+const QUEUE_FRONT = -0.075;                       // a waiting tote's front edge, just short of the gate
+const FADE_FROM = C2_END - 0.1, FADE_TO = C2_END + 0.35;   // delivered totes fade out off the end of C2
 const PULLEY_R = 0.0495;
 const GATE_LIFT = 0.06;
 const bit = (v, n) => ((v >>> n) & 1) === 1;
@@ -44,8 +47,34 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(1.85, 0.55, 0);
 controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI * 0.49;
-controls.minDistance = 1;
+controls.minDistance = 0.6;
 controls.maxDistance = 12;
+controls.zoomToCursor = true;          // zoom in on what is under the pointer, not the centre
+controls.screenSpacePanning = true;    // right-drag / two fingers move the view across the screen
+controls.listenToKeyEvents(window);    // arrow keys move the view too
+controls.keyPanSpeed = 20;
+
+// Move the view across the screen by a step that scales with the zoom, so
+// a close-up moves by centimetres and the overview by metres.
+const panRight = new THREE.Vector3(), panUp = new THREE.Vector3();
+function pan(dx, dy) {
+  const step = 0.08 * camera.position.distanceTo(controls.target);
+  panRight.setFromMatrixColumn(camera.matrix, 0).multiplyScalar(dx * step);
+  panUp.setFromMatrixColumn(camera.matrix, 1).multiplyScalar(dy * step);
+  panRight.add(panUp);
+  camera.position.add(panRight);
+  controls.target.add(panRight);
+}
+// Keep the point the camera turns about near the plant, so the view cannot be lost.
+const viewMin = new THREE.Vector3(-2.5, 0, -2), viewMax = new THREE.Vector3(5.5, 2, 2);
+const clamped = new THREE.Vector3();
+function keepTargetNearPlant() {
+  clamped.copy(controls.target).clamp(viewMin, viewMax).sub(controls.target);
+  if (clamped.lengthSq() > 0) {
+    controls.target.add(clamped);
+    camera.position.add(clamped);
+  }
+}
 
 scene.add(new THREE.HemisphereLight("#f4f5f6", "#8a8c8e", 0.9));
 const sun = new THREE.DirectionalLight("#ffffff", 1.6);
@@ -255,11 +284,13 @@ new GLTFLoader().load("hmi/conveyor.glb", (gltf) => {
   markers.PE1 = marker(at("PE1_Sensor", 0.27));   // above the label, not behind it
   markers.PE2 = marker(at("PE2_Sensor", 0.27));
   markers.M1 = marker(at("M1_Motor", 0.3));
+  markers.M2 = marker(at("M2_Motor", 0.3));
   markers.ESTOP = marker(at("OP_Box", 0.42));
   markers.C1 = marker(new THREE.Vector3(1.5, 1.25, 0));
 
   for (const [text, name, dy] of [["C1 belt conveyor", null, 0], ["PE1", "PE1_Sensor", 0.08], ["PE2", "PE2_Sensor", 0.08],
-                                  ["M1", "M1_Motor", 0.12], ["Y3 release", "Y3_Gate", -0.25], ["C2", null, 0],
+                                  ["M1", "M1_Motor", 0.12], ["M2", "M2_Motor", 0.12], ["Y3 release", "Y3_Gate", -0.25],
+                                  ["C2", null, 0],
                                   ["operator station", "OP_Box", 0.25]]) {
     const pos = name ? at(name, dy) : text === "C2" ? new THREE.Vector3(3.8, 0.95, 0) : new THREE.Vector3(1.5, 1.02, 0);
     const el = document.createElement("div");
@@ -283,6 +314,35 @@ function newTote() {
   return t;
 }
 
+// Fade a tote from opaque (f <= 0) to gone (f >= 1). It gets its own copies
+// of the materials the first time, so the other totes stay opaque; dropTote()
+// frees those copies.
+function fadeOut(t, f) {
+  if (f <= 0) return;
+  if (!t.faded) {
+    t.faded = [];
+    t.obj.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = o.material.clone();
+      o.material.transparent = true;
+      o.material.depthWrite = false;
+      o.castShadow = false;
+      t.faded.push(o.material);
+    });
+  }
+  const a = Math.max(0, 1 - f);
+  for (const m of t.faded) m.opacity = a;
+}
+
+// Take a leaving tote out of the scene and free the materials fadeOut() cloned
+// for it (only those: the others are shared with every tote). A page left open
+// for days would otherwise pile up GPU programs.
+function dropTote(t) {
+  t.obj.removeFromParent();
+  if (t.faded) for (const m of t.faded) m.dispose();
+  t.faded = null;
+}
+
 function syncTotes(sim) {
   if (!toteProto) return;
   if (!sim.ok || sim.pid !== simPid || sim.t < lastT) {
@@ -294,11 +354,15 @@ function syncTotes(sim) {
   const seen = new Set();
   if (sim.ok) {
     sim.totes.forEach((front, i) => {
+      if (!Number.isFinite(front)) return;
       const key = sim.delivered + i;
       seen.add(key);
       let t = totes.get(key);
       if (!t) {
-        t = { obj: newTote(), x: front };
+        // a released tote is the one that waited at the gate: it rolls on
+        // from where it was drawn instead of a second copy appearing
+        const q = front < 0.3 ? queued.shift() : undefined;
+        t = q ? { obj: q.obj, x: q.x } : { obj: newTote(), x: front };
         totes.set(key, t);
       }
       t.target = front;
@@ -309,11 +373,11 @@ function syncTotes(sim) {
     totes.delete(key);
     if (sim.ok && t.x > C1_END - 0.6) leaving.push(t); else t.obj.removeFromParent();
   });
-  // totes waiting on the infeed rollers, up to what fits
+  // totes waiting on the infeed rollers, up to what fits; a new one joins
+  // at the far end and rolls up (frame() moves them)
   const n = sim.ok ? Math.min(sim.queue, 2) : 0;
-  while (queued.length < n) queued.push(newTote());
-  while (queued.length > n) queued.pop().removeFromParent();
-  queued.forEach((t, i) => t.position.set(-0.075 - i * 0.43, BELT_TOP, 0));
+  while (queued.length < n) queued.push({ obj: newTote(), x: QUEUE_FRONT - 2 * TOTE_GAP });
+  while (queued.length > n) queued.pop().obj.removeFromParent();
 }
 
 // --- state ---
@@ -340,7 +404,8 @@ function drawPanel(s) {
   else { st = s.plc.state; if (st === "FAULT") why = s.plc.fault; }
   $("p-state").textContent = st;
   $("p-why").textContent = why;
-  $("p-speed").textContent = sim.ok ? sim.speed.toFixed(2) + " m/s" : "–";
+  // plc-hmi sends null for a value that is not a finite number
+  $("p-speed").textContent = sim.ok && Number.isFinite(sim.speed) ? sim.speed.toFixed(2) + " m/s" : "–";
   $("p-onbelt").textContent = sim.ok ? sim.totes.length : "–";
   $("p-queue").textContent = sim.ok ? sim.queue : "–";
   $("p-delivered").textContent = sim.ok ? sim.delivered.toLocaleString() : "–";
@@ -359,6 +424,7 @@ function updateMarkers(s) {
   show("PE1", fault === "jam at infeed" ? 2 : 0);
   show("PE2", fault === "jam at outfeed" ? 2 : 0);
   show("M1", fault === "no motor feedback" ? 2 : 0);
+  show("M2", fault === "no C2 motor feedback" ? 2 : 0);
   show("ESTOP", s.io.ok && !bit(s.io.di, 2) ? 1 : 0);
   show("C1", !s.io.ok || s.io.state !== "RUN" || fault === "field I/O lost" ? 1 : 0);
 }
@@ -374,29 +440,45 @@ function frame() {
   blink += dt;
   if (state && toteProto) {
     const io = state.io, sim = state.sim, ok = io.ok;
-    const speed = sim.ok ? sim.speed : 0;
-    // C2 is not simulated: it runs while it is ready or still carrying a
-    // tote away, so a delivered tote always clears C1's end.
-    const c2speed = (ok && bit(io.di, 6)) || leaving.length ? 0.5 : 0;
+    const speed = sim.ok && Number.isFinite(sim.speed) ? sim.speed : 0;
+    // C2's belt speed from the simulator. An older target does not simulate
+    // C2: then it runs while it is ready or still carrying a tote away, so a
+    // delivered tote always clears C1's end.
+    const c2live = sim.ok && Number.isFinite(sim.speed2);
+    const c2speed = c2live ? sim.speed2 : (ok && bit(io.di, 6)) || leaving.length ? 0.5 : 0;
     beltTex.C1.offset.x -= speed * dt / 0.5;
     beltTex.C2.offset.x -= c2speed * dt / 0.5;
     for (const k of ["C1_PulleyTail", "C1_PulleyHead"]) parts[k].rotation.z -= speed * dt / PULLEY_R;
     for (const k of ["C2_PulleyTail", "C2_PulleyHead"]) parts[k].rotation.z -= c2speed * dt / PULLEY_R;
     if (ok && bit(io.di, 3)) parts.M1_Fan.rotation.x += dt * 40;
+    if (sim.ok && sim.motor2 === true && sim.motor2_broken !== true) parts.M2_Fan.rotation.x -= dt * 40;   // M2 is M1 turned round
 
     totes.forEach((t) => {
       t.x += (t.target - t.x) * Math.min(1, dt * 7);
       t.obj.position.set(t.x, BELT_TOP, 0);
     });
-    // leaving[0] is the furthest along; a tote never closes up on the one ahead
+    // leaving[0] is the furthest along; a tote never closes up on the one ahead.
+    // Across the gap it is pushed by C1 or pulled by C2; on C2 it moves with
+    // C2's belt, so it stops when C2 stops.
+    const gapSpeed = c2live ? Math.max(speed, c2speed) : Math.max(speed, 0.3);
     let ahead = Infinity;
     for (const t of leaving) {
-      t.x = Math.min(t.x + (t.x < C2_START ? Math.max(speed, 0.3) : c2speed) * dt, ahead - TOTE_GAP);
+      t.x = Math.min(t.x + (t.x < C2_START ? gapSpeed : c2speed) * dt, ahead - TOTE_GAP);
       t.obj.position.set(t.x, BELT_TOP, 0);
+      fadeOut(t, (t.x - FADE_FROM) / (FADE_TO - FADE_FROM));
       ahead = t.x;
     }
-    // gone once half off the end; at most 3 (a slow or hidden page falls behind)
-    while (leaving.length && (leaving[0].x > C2_END + 0.2 || leaving.length > 3)) leaving.shift().obj.removeFromParent();
+    // gone once faded out past the end; at most 3 (a slow or hidden page falls behind)
+    while (leaving.length && (leaving[0].x > FADE_TO || leaving.length > 3)) dropTote(leaving.shift());
+
+    // waiting totes roll up to the gate, or to the back of the tote ahead
+    let limit = totes.size ? Math.min(...[...totes.values()].map((t) => t.x)) - TOTE_LEN - 0.03 : Infinity;
+    for (const q of queued) {
+      const goal = Math.min(QUEUE_FRONT, limit);
+      q.x = q.x < goal ? Math.min(goal, q.x + 0.4 * dt) : goal;
+      q.obj.position.set(q.x, BELT_TOP, 0);
+      limit = q.x - TOTE_GAP;
+    }
 
     const release = ok && bit(io.dq, 3);
     const gy = parts.Y3_Gate.userData.y0 + (release ? 0 : GATE_LIFT);
@@ -417,6 +499,7 @@ function frame() {
   }
 
   controls.update();
+  keepTargetNearPlant();
   renderer.shadowMap.needsUpdate = true;
   composer.render(dt);
 
@@ -432,6 +515,20 @@ function frame() {
   } else {
     for (const l of labels) l.el.style.display = "none";
   }
+}
+
+// on-screen arrows: a click moves one step, holding the button keeps moving
+for (const [id, dx, dy] of [["pan-left", -1, 0], ["pan-right", 1, 0], ["pan-up", 0, 1], ["pan-down", 0, -1]]) {
+  const b = $(id);
+  let timer = 0;
+  const stop = () => { clearInterval(timer); timer = 0; };
+  b.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    pan(dx, dy);
+    stop();
+    timer = setInterval(() => pan(dx * 0.4, dy * 0.4), 40);
+  });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, stop);
 }
 
 $("reset-view").addEventListener("click", () => {

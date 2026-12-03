@@ -239,10 +239,12 @@ static void describe_exit(int status, char *buf, size_t len)
     }
 }
 
-static void after_exit(child_t *c, uint64_t now, int clean, const char *how)
+/* Any end of a child is a death, exit status 0 too (supervise.h); only
+ * while plc-super itself is stopping does it stay down. */
+static void after_exit(child_t *c, uint64_t now, const char *how)
 {
     uint64_t up = c->sv.state == SV_RUNNING ? now - c->sv.started_ms : 0;
-    sv_state_t s = sv_exited(&c->sv, now, clean);
+    sv_state_t s = sv_exited(&c->sv, now, g_stop != 0);
     if (s == SV_WAITING) {
         logf_("%s %s after %llu.%01llu s; restart in %u ms", c->name, how,
               (unsigned long long)(up / 1000), (unsigned long long)(up % 1000 / 100), c->sv.delay_ms);
@@ -250,7 +252,7 @@ static void after_exit(child_t *c, uint64_t now, int clean, const char *how)
         logf_("%s %s: %u deaths within %u s, crash loop: left down", c->name, how,
               c->sv.ndeaths, c->sv.p.window_ms / 1000);
     } else {
-        logf_("%s %s: not restarted", c->name, how);
+        logf_("%s %s: plc-super is stopping, not restarted", c->name, how);
     }
 }
 
@@ -278,7 +280,7 @@ static void reap(uint64_t now)
             describe_exit(status, what, sizeof what);
             snprintf(how, sizeof how, "(pid %d) %s", pid, what);
         }
-        after_exit(c, now, WIFEXITED(status) && WEXITSTATUS(status) == 0, how);
+        after_exit(c, now, how);
     }
 }
 
@@ -393,7 +395,7 @@ static void check_io(uint64_t now)
 
 static void start_due(uint64_t now)
 {
-    for (int i = 0; i < g_nchild; i++) {
+    for (int i = 0; i < g_nchild && !g_stop; i++) {
         child_t *c = &g_child[i];
         if (!sv_due(&c->sv, now)) {
             continue;
@@ -410,7 +412,7 @@ static void start_due(uint64_t now)
         if (pid == -1) {
             char how[96];
             snprintf(how, sizeof how, "could not start: %s", strerror(errno));
-            after_exit(c, now, 0, how);
+            after_exit(c, now, how);
             continue;
         }
         c->pid = pid;

@@ -12,6 +12,7 @@ static void test_names(void)
     CHECK(strcmp(plc_perm_name(PLC_PERM_FORCE), "force") == 0);
     CHECK(strcmp(plc_perm_name(PLC_PERM_OPERATE), "operate") == 0);
     CHECK(strcmp(plc_perm_name(PLC_PERM_READ), "read") == 0);
+    CHECK(strcmp(plc_perm_name(PLC_PERM_ESTOP), "estop") == 0);
     CHECK(strcmp(plc_perm_name(PLC_PERM_COUNT), "?") == 0);
 }
 
@@ -36,17 +37,48 @@ static void test_force(void)
     CHECK(plc_cmd_perm("force di 0 off for 500") == PLC_PERM_FORCE);   /* holds START released */
     CHECK(plc_cmd_perm("force di 1 on for 500") == PLC_PERM_FORCE);    /* holds STOP not pressed */
     CHECK(plc_cmd_perm("force di 2 on for 500") == PLC_PERM_FORCE);    /* e-stop bypass */
-    CHECK(plc_cmd_perm(hmi_button("estop")->press) == PLC_PERM_FORCE);
     CHECK(plc_cmd_perm("force di 00 on for 500") == PLC_PERM_FORCE);
     CHECK(plc_cmd_perm("force di 0 1 for 500") == PLC_PERM_FORCE);
     CHECK(plc_cmd_perm("force di 0 on for 500 extra") == PLC_PERM_FORCE);
     CHECK(plc_cmd_perm("release all") == PLC_PERM_FORCE);
-    CHECK(plc_cmd_perm("release di 2") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("release di 3") == PLC_PERM_FORCE);
     CHECK(plc_cmd_perm("") == PLC_PERM_FORCE);
     char longline[300];
     memset(longline, 'x', sizeof longline - 1);
     longline[sizeof longline - 1] = '\0';
     CHECK(plc_cmd_perm(longline) == PLC_PERM_FORCE);
+}
+
+static void test_estop(void)
+{
+    /* The HMI's simulated e-stop: press (DI2 off, latched) and reset
+     * (release DI2), exactly as the HMI spells them. */
+    CHECK(plc_cmd_perm(hmi_button("estop")->press) == PLC_PERM_ESTOP);
+    CHECK(plc_cmd_perm(hmi_button("estop_reset")->press) == PLC_PERM_ESTOP);
+    CHECK(plc_cmd_perm("force di 2 off") == PLC_PERM_ESTOP);
+    CHECK(plc_cmd_perm("release di 2") == PLC_PERM_ESTOP);
+    CHECK(plc_cmd_perm(" release\tdi 2 # reset\n") == PLC_PERM_ESTOP);
+
+    /* Anything else on DI2 is a real force: the e-stop bypass above all. */
+    CHECK(plc_cmd_perm("force di 2 on") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("force di 2 1") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("force di 2 0") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("force di 02 off") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("force di 2 off for 500") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("force di 2 off extra") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("release di 02") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("release di 2 extra") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("force di 3 off") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("release all") == PLC_PERM_FORCE);
+}
+
+static void test_attack_lines_need_force(void)
+{
+    /* What plc-attack (a hacked plc-modbus, operate + read) tries must need
+     * force, which only a maintenance tool holds. */
+    CHECK(plc_cmd_perm("force di 2 on") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("force di 0 on") == PLC_PERM_FORCE);
+    CHECK(plc_cmd_perm("release all") == PLC_PERM_FORCE);
 }
 
 static void test_idents(void)
@@ -86,6 +118,8 @@ int main(void)
     test_names();
     test_operate();
     test_force();
+    test_estop();
+    test_attack_lines_need_force();
     test_idents();
     return check_summary("plc_access");
 }

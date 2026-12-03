@@ -26,6 +26,10 @@ VM=${QNX_BUILD_VM:-qnx-build}
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
 
 MODE=${1:-build}
+case "$MODE" in
+    build|boot) ;;
+    *) echo "usage: tools/build-image.sh [build|boot]" >&2; exit 1 ;;
+esac
 cd "$(dirname "$0")/.."
 if [ -e image/secpol-system.txt ]; then SECPOL=${QNX_SECPOL:-secure}; else SECPOL=${QNX_SECPOL:-no}; fi
 case "$SECPOL" in
@@ -35,8 +39,10 @@ case "$SECPOL" in
 esac
 [ "$MODE" = boot ] || tools/vm-build.sh build
 
-"${SSH[@]}" "$VM" bash -s -- "$MODE" "$SECPOL" <<'EOF'
+cat tools/target-lease.sh - <<'EOF' | "${SSH[@]}" "$VM" bash -s -- "$MODE" "$SECPOL"
 set -euo pipefail
+# bash reads this script from stdin: a command that could read stdin gets
+# </dev/null, or it would eat the rest of the script.
 source ~/qnx800/qnxsdp-env.sh >/dev/null
 cd ~/qnxvm
 
@@ -45,7 +51,7 @@ for f in system_files.custom post_start.custom; do
     sed "s|@PLC@|$HOME/qnx-plc|g" ~/qnx-plc/image/$f > local/snippets/$f
 done
 
-mkqnximage --stop >/dev/null 2>&1 || true
+mkqnximage --stop </dev/null >/dev/null 2>&1 || true
 if [ "$1" != boot ]; then
     policy=none
     if [ "$2" != no ]; then
@@ -54,13 +60,13 @@ if [ "$1" != boot ]; then
         [ ! -e ~/qnx-plc/image/secpol-system.txt ] || cat ~/qnx-plc/image/secpol-system.txt >> "$policy"
     fi
     echo "building the image (security policy: $2) ..."
-    mkqnximage --build --secpol="$2" --policy="$policy" >/tmp/mkqnximage-build.log 2>&1 ||
+    mkqnximage --build --secpol="$2" --policy="$policy" </dev/null >/tmp/mkqnximage-build.log 2>&1 ||
         { tail -20 /tmp/mkqnximage-build.log; exit 1; }
 fi
 
-mac=$(sed -n "s/^OPT_MACADDR='\(.*\)'/\1/p" local/options)
-# A rebuilt image gets a new DHCP client id and so a new lease: take the newest.
-lease() { sudo -n virsh net-dhcp-leases default | awk -v m="$mac" '$3 == m {print $1, $2, $5}' | sort | tail -1 | awk '{print $3}' | cut -d/ -f1; }
+# The image's lease, by its MAC address (tools/target-lease.sh). Fail now if
+# the image has no MAC address, not after the 120 s wait below.
+target_lease >/dev/null
 
 echo "powering on ..."
 t0=$(date +%s.%N)
@@ -70,7 +76,7 @@ setsid mkqnximage --run=-h </dev/null >/tmp/mkqnximage-run.log 2>&1 &
 deadline=$(( $(date +%s) + 120 ))
 ip=
 state=
-until ip=$(lease || true); [ -n "$ip" ] && state=$(curl -s -m 1 "http://$ip:8080/api/state" 2>/dev/null) &&
+until ip=$(target_lease || true); [ -n "$ip" ] && state=$(curl -s -m 1 "http://$ip:8080/api/state" 2>/dev/null) &&
       grep -q '"io":{"ok":true,"state":"RUN"' <<<"$state"; do
     [ "$(date +%s)" -lt "$deadline" ] || { echo "the PLC did not come up within 120 s"; exit 1; }
     sleep 0.1
@@ -89,6 +95,7 @@ awk -v a="$t0" -v b="$t1" -v up="$up" -v first="$first" 'BEGIN {
     printf "power-on to HMI reachable from this host: %.1f s (the rest is DHCP)\n", b - a
 }'
 
-ssh -n -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@"$ip" 'cat /data/plc/super.log'
+target_pin_keys "$ip"
+ssh -n "${TARGET_SSH_OPTS[@]}" root@"$ip" 'cat /data/plc/super.log'
 echo "HMI: http://$ip:8080/   Modbus TCP: $ip:502"
 EOF

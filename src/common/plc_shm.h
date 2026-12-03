@@ -11,10 +11,14 @@
 #ifndef QNXPLC_PLC_SHM_H
 #define QNXPLC_PLC_SHM_H
 
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define PLC_SHM_MAGIC 0x504c4331u   /* "PLC1" */
+/* "PLC3": changed with any layout below, so a reader built for another
+ * layout ignores the memory instead of misreading it ("PLC1" had a float
+ * plant clock, "PLC2" no C2 motor). */
+#define PLC_SHM_MAGIC 0x504c4333u
 #define PLC_SHM_SCAN  "/plc-scan"
 #define PLC_SHM_SIM   "/plc-sim"
 
@@ -47,8 +51,9 @@ typedef struct {
     uint32_t magic;
     uint32_t seq;
     int32_t  pid;
+    double   t_s;                    /* plant clock: a float is coarser than a 10 ms step after 2 days */
+    uint64_t steps;                  /* steps published: moves while plc-sim runs */
     float    belt_len_m, tote_len_m, pe_in_m, pe_out_m;
-    float    t_s;
     float    speed_mps;
     int32_t  ntotes;
     float    tote_m[PLC_SHM_TOTES];  /* front edge of each tote on the belt */
@@ -57,7 +62,15 @@ typedef struct {
     uint32_t motor_on, release_on, ds_ready;
     uint32_t jammed, motor_broken;   /* injected faults */
     uint32_t io_connected;
+    float    speed2_mps;             /* C2 belt */
+    uint32_t motor2_on, motor2_broken;
 } plc_sim_shm_t;
+
+/* Fault injection: signals to plc-sim, which toggle a fault each. The HMI
+ * and plc-sim run as the same user, so no policy grants these. */
+#define PLC_SIM_SIG_JAM    SIGUSR1       /* the lead tote sticks at the outfeed eye */
+#define PLC_SIM_SIG_MOTOR  SIGUSR2       /* M1 does not turn */
+#define PLC_SIM_SIG_MOTOR2 (SIGRTMIN)    /* M2 does not turn */
 
 /* Writer side of the sequence lock. */
 static inline void plc_shm_write_begin(uint32_t *seq)
@@ -83,6 +96,10 @@ void plc_shm_ring_push(plc_scan_shm_t *s, int32_t dev_ns);
  * number copied and sets *since past the last one; if the writer started
  * over (head < *since), starts again from 0. */
 size_t plc_shm_ring_read(const plc_scan_shm_t *s, uint64_t *since, int32_t *dst, size_t max);
+
+/* Is the plc-sim that published a (read earlier) still stepping in b?
+ * The same pid, and a step published in between. */
+int plc_sim_moved(const plc_sim_shm_t *a, const plc_sim_shm_t *b);
 
 /* Map a shared memory object of size bytes. writer: create it if needed.
  * Returns NULL if it does not exist (reader) or on error. */

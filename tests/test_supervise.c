@@ -105,12 +105,30 @@ static void test_frequent_deaths_fail_even_after_stable_runs(void)
     CHECK(s == SV_FAILED);
 }
 
-static void test_clean_exit_is_not_restarted(void)
+static void test_clean_exit_is_a_death(void)
 {
+    /* plc-scan or plc-iomgr ending with status 0 (a stray SIGTERM, -n) is
+     * still a PLC process gone: restarted like a crash, and counted. */
+    sv_child_t c = fresh();
+    uint64_t t = 0;
+    for (int i = 0; i < 5; i++) {
+        sv_started(&c, t);
+        CHECK(sv_exited(&c, t + 50, 0) == SV_WAITING);
+        t = c.due_ms;
+    }
+    sv_started(&c, t);
+    CHECK(sv_exited(&c, t + 50, 0) == SV_FAILED);
+}
+
+static void test_not_restarted_while_stopping(void)
+{
+    /* Only plc-super shutting down ends a process for good. */
     sv_child_t c = fresh();
     sv_started(&c, 0);
     CHECK(sv_exited(&c, 5000, 1) == SV_DONE);
     CHECK(!sv_due(&c, 100000));
+    CHECK(c.ndeaths == 0);
+    CHECK(strcmp(sv_state_name(c.state), "DONE") == 0);
 }
 
 static void test_spawn_failure_counts_as_a_death(void)
@@ -147,7 +165,8 @@ int main(void)
     test_crash_loop_gives_up();
     test_old_deaths_drop_out_of_the_window();
     test_frequent_deaths_fail_even_after_stable_runs();
-    test_clean_exit_is_not_restarted();
+    test_clean_exit_is_a_death();
+    test_not_restarted_while_stopping();
     test_spawn_failure_counts_as_a_death();
     test_split();
     return check_summary("supervise");
