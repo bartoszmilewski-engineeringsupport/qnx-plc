@@ -5,7 +5,12 @@ the I/O, the plant simulator and the watchdog are separate QNX processes that
 talk by message passing, so any one of them can be killed and restarted
 without taking the line down unsafely.
 
-Entry for the QNX Global Hackathon 2026.
+Entry for the QNX Global Hackathon 2026. The submission text is in
+[docs/WRITEUP.md](docs/WRITEUP.md).
+
+New to QNX? The [codelab](codelab/README.md) builds the core idea in about
+an hour: a resource manager whose outputs go off when the program driving
+them crashes or hangs.
 
 ## Status
 
