@@ -6,7 +6,7 @@
 
 **Repository:** <https://github.com/bartoszmilewski-engineeringsupport/qnx-plc> (MIT)
 **Codelab (Best Codelab/Tutorial):** <https://github.com/bartoszmilewski-engineeringsupport/qnx-plc/blob/main/codelab/README.md>
-**Video:** (YouTube link)
+**Video:** https://youtu.be/sKF0BcCgK0o
 
 ## Inspiration
 
@@ -174,6 +174,11 @@ were written with Claude Code (an AI coding assistant) working under my
 direction. Every result in this write-up was run and measured on the QNX
 target. The codelab was written the same way, and every command and output
 in it comes from a real run on a fresh QNX 8.0 image.
+
+The demo video was made the same way: Claude Code drove the screen
+recordings and the edit, and helped write the narration. The voice-over is
+AI text-to-speech (Runway, with the ElevenLabs eleven_v4 model). Everything
+on screen is the real system running on QNX 8.0 in QEMU, recorded live.
 
 ## Built with
 
